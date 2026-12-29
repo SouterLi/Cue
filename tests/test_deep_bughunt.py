@@ -17,8 +17,6 @@ from fastapi.testclient import TestClient
 from cinebridge import __version__
 from cinebridge import app as app_mod
 from cinebridge.app import create_app, extract_shortcut_candidates
-from cinebridge.cd2 import CD2
-from cinebridge.cd2 import MESSAGES as CD2_MSG
 from cinebridge.connectors import (
     DoubanRateLimitError,
     DoubanSource,
@@ -32,11 +30,9 @@ from cinebridge.core import (
     clean_folder_title,
     is_trusted_proxy_ip,
     magnet_hash,
-    normalize_cloud_path,
     normalize_magnet,
 )
 from cinebridge.engine import Engine
-from cinebridge.p115 import P115Direct
 
 MAG_HEX_A = "a1" * 20
 MAG_A = f"magnet:?xt=urn:btih:{MAG_HEX_A}"
@@ -403,8 +399,8 @@ def test_shortcut_numeric_titles_no_blind_fallback_binary_guard_and_async_nonblo
     )
     client = TestClient(app)
 
-    # 1) Numeric movie 《1917》 matches cleanly even with extra JSON fields and mode=115 unbound
-    store.set_setting("mode", "115")
+    # 1) Numeric movie 《1917》 matches cleanly in magnet mode with extra JSON fields
+    store.set_setting("mode", "magnet")
     r_1917 = client.post(
         "/api/cue/shortcut",
         json={"text": "19:42\n《1917》\n豆瓣评分 8.5", "extra_shortcut_field": "ignored"},
@@ -413,7 +409,7 @@ def test_shortcut_numeric_titles_no_blind_fallback_binary_guard_and_async_nonblo
     body_1917 = r_1917.json()
     assert body_1917["ok"] is True
     assert body_1917["magnet"] == MAG_A
-    assert "尚未连接 115" in body_1917["message"]
+    assert body_1917["action"] == "magnet"
 
     # 2) Unavailable film with "IMAX" on screen MUST NOT blind-fallback to "IMAX 演示片"
     r_miss = client.post(
@@ -439,10 +435,10 @@ def test_shortcut_numeric_titles_no_blind_fallback_binary_guard_and_async_nonblo
     release_search = threading.Event()
     orig_search = app.state.engine.search
 
-    def slow_search(q):
+    def slow_search(q, **kwargs):
         entered_search.set()
         release_search.wait(timeout=3.0)
-        return orig_search(q)
+        return orig_search(q, **kwargs)
 
     app.state.engine.search = slow_search
 
@@ -463,101 +459,14 @@ def test_shortcut_numeric_titles_no_blind_fallback_binary_guard_and_async_nonblo
     asyncio.run(verify_nonblocking())
 
 
-def test_p115_unbind_releases_inflight_watchlist_10008_completion_and_corrupt_conn(tmp_path):
-    assert normalize_cloud_path(" /Cue影音/4K电影/ ") == "/Cue影音/4K电影"
-    assert normalize_cloud_path("///") == "/"
-
-    # 1) P115Direct multi-page (<30 items/page) polling + errcode 10008 existing file_id completion
-    def p115_handler(req: httpx.Request) -> httpx.Response:
-        url = str(req.url)
-        if "ct=offline&ac=space" in url:
-            return httpx.Response(200, json={"sign": "s", "time": 1700000000})
-        if "ac=task_lists" in url:
-            body = req.content.decode()
-            if "page=1" in body:
-                # 15 tasks (< 30) on page 1 with page_count=2
-                others = [{"info_hash": f"{i:040x}", "status": 1, "percentDone": 10} for i in range(15)]
-                return httpx.Response(200, json={"state": True, "page_count": 2, "tasks": others})
-            return httpx.Response(
-                200,
-                json={
-                    "state": True,
-                    "page_count": 2,
-                    "tasks": [
-                        {
-                            "info_hash": MAG_HEX_A,
-                            "status": 2,
-                            "percentDone": 100,
-                            "file_id": "777",
-                        }
-                    ],
-                },
-            )
-        if "webapi.115.com/files/add" in url:
-            return httpx.Response(200, json={"state": True, "cid": "500"})
-        if "webapi.115.com/files" in url:
-            cid = req.url.params.get("cid")
-            if cid == "777":
-                return httpx.Response(
-                    200,
-                    json={"state": True, "data": [{"n": "Existing10008.mkv", "fid": "f1", "s": 88888}]},
-                )
-            return httpx.Response(200, json={"state": True, "data": []})
-        if "ac=add_task_url" in url:
-            return httpx.Response(200, json={"state": False, "errno": 10008, "error_msg": "任务已存在"})
-        raise AssertionError(f"Unexpected 115 URL: {url}")
-
-    p_http = httpx.Client(transport=httpx.MockTransport(p115_handler))
+def test_corrupt_connection_does_not_crash_state_and_diagnostics(tmp_path):
     app = create_app(tmp_path, worker=False, use_default_source=False)
     store = app.state.store
-    engine = app.state.engine
-    engine.downloader_factory = lambda c: P115Direct(c["config"], http=p_http)
-
-    conn = store.save_connection(
-        {
-            "id": "p115-direct",
-            "name": "115",
-            "kind": "p115",
-            "config": {"cookie": "UID=1_A1_1; CID=x; SEID=y", "root": "/Cue影音/"},
-        }
-    )
-    assert conn["config"]["root"] == "/Cue影音"
-    t_dup = store.enqueue("沙丘2", MAG_A, conn["id"], "/Cue影音")
-    engine.tick()
-    engine.tick()
-    done_task = store.task(t_dup["id"])
-    assert done_task["status"] == "completed"
-    assert any("Existing10008.mkv" in f for f in done_task["files"])
-
-    # 2) Unbinding 115 cancels in-flight downloading tasks and unlocks watchlist items
-    sub = store.save_subscription(
-        {
-            "name": "豆瓣",
-            "user_id": "u1",
-            "statuses": ["wish"],
-            "auto_download": True,
-            "downloader_id": conn["id"],
-            "initialized": True,
-        }
-    )
-    engine.ingest(sub["id"], [{"subject_id": "200", "title": "奥本海默", "year": 2023}])
-    wl = store.watchlist()[0]
-    t_inflight = store.enqueue("奥本海默", "magnet:?xt=urn:btih:" + "c3" * 20, conn["id"], "/Cue影音")
-    store.update_task(t_inflight["id"], status="downloading")
-    with store.write_db() as db:
-        db.execute("UPDATE watchlist SET status='queued', task_id=? WHERE id=?", (t_inflight["id"], wl["id"]))
-
-    client = TestClient(app)
-    assert client.delete("/api/cue/115").status_code == 200
-    assert store.task(t_inflight["id"])["status"] == "cancelled"
-    assert store.watchlist()[0]["status"] == "baseline"
-    assert store.watch_item(wl["id"])["status"] == "waiting"
-
-    # 3) Corrupt ciphertext row in connections does NOT crash /api/cue/state or /api/diagnostics
     with store.write_db() as db:
         db.execute(
             "INSERT INTO connections(id,name,kind,config,enabled) VALUES ('bad1','Corrupt','gateway','not-fernet',1)"
         )
+    client = TestClient(app)
     st_resp = client.get("/api/cue/state")
     assert st_resp.status_code == 200
     bad_conn = next(c for c in st_resp.json()["connections"] if c["id"] == "bad1")
@@ -566,58 +475,7 @@ def test_p115_unbind_releases_inflight_watchlist_10008_completion_and_corrupt_co
     assert client.get("/api/diagnostics").status_code == 200
 
 
-def test_cd2_recursive_prepare_and_cli_missing_file_message(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-
-    import grpc
-
-    created: list[tuple[str, str]] = []
-    dirs: set[str] = {"/"}
-
-    def listing(req, context):
-        children = []
-        prefix = "/" if req.path == "/" else req.path.rstrip("/") + "/"
-        for d in sorted(dirs):
-            if d != "/" and d.startswith(prefix):
-                rem = d[len(prefix) :]
-                if "/" not in rem:
-                    children.append(
-                        CD2_MSG["CloudDriveFile"](name=rem, fullPathName=d, size=0, isDirectory=True)
-                    )
-        yield CD2_MSG["SubFilesReply"](subFiles=children)
-
-    def mkdir(req, context):
-        created.append((req.parentPath, req.folderName))
-        full = (req.parentPath.rstrip("/") + "/" + req.folderName) if req.parentPath != "/" else ("/" + req.folderName)
-        dirs.add(full)
-        return CD2_MSG["CreateFolderResult"](result=CD2_MSG["FileOperationResult"](success=True))
-
-    server = grpc.server(ThreadPoolExecutor(max_workers=2))
-    handlers = {
-        "GetSubFiles": grpc.unary_stream_rpc_method_handler(
-            listing,
-            request_deserializer=CD2_MSG["ListSubFileRequest"].FromString,
-            response_serializer=lambda m: m.SerializeToString(),
-        ),
-        "CreateFolder": grpc.unary_unary_rpc_method_handler(
-            mkdir,
-            request_deserializer=CD2_MSG["CreateFolderRequest"].FromString,
-            response_serializer=lambda m: m.SerializeToString(),
-        ),
-    }
-    server.add_generic_rpc_handlers(
-        (grpc.method_handlers_generic_handler("clouddrive.CloudDriveFileSrv", handlers),)
-    )
-    port = server.add_insecure_port("127.0.0.1:0")
-    server.start()
-    try:
-        cd = CD2({"url": f"http://127.0.0.1:{port}", "token": "t"})
-        cd.prepare("/115/Cue影音/4K电影/")
-        assert created == [("/", "115"), ("/115", "Cue影音"), ("/115/Cue影音", "4K电影")]
-        cd.close()
-    finally:
-        server.stop(0).wait()
-
+def test_cli_missing_file_message(tmp_path):
     # CLI missing local torrent file reports file read error rather than "无法连接本地服务"
     r_cli = subprocess.run(
         [
@@ -640,29 +498,30 @@ def test_cd2_recursive_prepare_and_cli_missing_file_message(tmp_path):
     assert "无法连接本地服务" not in r_cli.stderr
 
 
-def test_p115_auth_expiry_html_redirect_reporting_and_poster_zero_byte_self_heal(tmp_path, monkeypatch):
+def test_quark_auth_expiry_html_redirect_reporting_and_poster_zero_byte_self_heal(tmp_path, monkeypatch):
     from cinebridge import connectors
+    from cinebridge.quark import QuarkDirect
 
-    # 1) 115 returning HTML login page on expired cookie reports clean P115AuthError, never JSONDecodeError
+    # 1) Quark returning HTML login page on expired cookie reports a clean auth error
     def html_login_handler(req: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="<html>Please login</html>", headers={"content-type": "text/html"})
 
     app = create_app(tmp_path, worker=False, use_default_source=False)
     store = app.state.store
     engine = app.state.engine
-    engine.downloader_factory = lambda c: P115Direct(
+    engine.downloader_factory = lambda c: QuarkDirect(
         c["config"], http=httpx.Client(transport=httpx.MockTransport(html_login_handler))
     )
     conn = store.save_connection(
-        {"name": "115", "kind": "p115", "config": {"cookie": "UID=1_A1_1", "root": "/Cue影音"}}
+        {"name": "夸克", "kind": "quark", "config": {"cookie": "__puus=abc", "root": "/Cue影音"}}
     )
-    t = store.enqueue("沙丘2", MAG_A, conn["id"], "/Cue影音")
-    store.update_task(t["id"], status="downloading")
+    t = store.enqueue_quark("沙丘2", "https://pan.quark.cn/s/abc", conn["id"], "/Cue影音")
+    store.update_task(t["id"], status="downloading", remote_id="task-1")
     engine.tick()
     polled = store.task(t["id"])
-    assert "115 登录态" in polled["message"]
+    assert "夸克登录" in polled["message"]
     assert "Expecting value" not in polled["message"]
-    assert any("115 登录态" in e["message"] for e in store.events())
+    assert any("夸克登录" in e["message"] for e in store.events())
 
     # 2) 0-byte corrupted poster file on disk self-heals on next GET /api/posters/{id}
     jpeg_bytes = b"\xff\xd8\xff\xe0" + b"x" * 64

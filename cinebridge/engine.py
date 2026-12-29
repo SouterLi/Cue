@@ -9,7 +9,6 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from .cd2 import CD2
 from .connectors import (
     AlistSource,
     DoubanRateLimitError,
@@ -20,17 +19,18 @@ from .connectors import (
     safe_poster_url,
 )
 from .core import is_safe_user_error, normalize_magnet
-from .p115 import P115AuthError, P115Direct
+from .pansou import PansouSource
+from .quark import QuarkAuthError, QuarkDirect, with_passcode
 
-DRIVE_KINDS = ("p115", "cd2")
+DRIVE_KINDS = ("quark",)
 DEFAULT_PUBLIC_GATEWAY = "https://cue-api.nyork.cn"
 BUILTIN_SOURCE_ID = "builtin-gateway"
 
 
 def _default_downloader(connection):
-    if connection["kind"] == "p115":
-        return P115Direct(connection["config"])
-    return CD2(connection["config"])
+    if connection["kind"] == "quark":
+        return QuarkDirect(connection["config"])
+    raise ValueError("不支持的网盘连接类型")
 
 
 class Engine:
@@ -75,11 +75,11 @@ class Engine:
         }
 
     def source(self, connection):
-        return {"alist": AlistSource, "json": JsonSource, "gateway": GatewaySource}[connection["kind"]](
-            connection["config"]
-        )
+        return {"alist": AlistSource, "json": JsonSource, "gateway": GatewaySource, "pansou": PansouSource}[
+            connection["kind"]
+        ](connection["config"])
 
-    def search(self, query):
+    def search(self, query, provider=None):
         results = self.store.imported_resources(query)
         errors = []
         active_sources = [
@@ -87,7 +87,20 @@ class Engine:
             for c in self.store.connections(private=True)
             if c["kind"] not in DRIVE_KINDS and c["enabled"]
         ]
-        if not active_sources and self.default_gateway:
+        if provider == "quark":
+            active_sources = [c for c in active_sources if c["kind"] == "pansou"]
+            results = [r for r in results if r.get("provider") == "quark"]
+            if not active_sources:
+                return {
+                    "items": results,
+                    "errors": [{"source": "PanSou", "message": "请先在设置中添加自建 PanSou 夸克片源"}],
+                }
+        elif provider == "magnet":
+            active_sources = [c for c in active_sources if c["kind"] != "pansou"]
+            results = [r for r in results if r.get("provider") != "quark"]
+            if not active_sources and self.default_gateway:
+                active_sources = [self._builtin_source_conn()]
+        elif not active_sources and self.default_gateway:
             active_sources = [self._builtin_source_conn()]
         if not active_sources:
             return {"items": results, "errors": errors}
@@ -126,7 +139,13 @@ class Engine:
                             continue
                         break
                     for item in batch:
-                        dedup_k = item.get("ref") or item.get("path") or item.get("magnet") or item.get("name")
+                        dedup_k = (
+                            item.get("share_url")
+                            or item.get("ref")
+                            or item.get("path")
+                            or item.get("magnet")
+                            or item.get("name")
+                        )
                         if dedup_k and dedup_k in seen_refs:
                             continue
                         if dedup_k:
@@ -166,6 +185,8 @@ class Engine:
         item = self.store.resource(rid)
         if not item:
             raise ValueError("资源不存在，请重新搜索")
+        if item.get("provider") == "quark" or item.get("share_url"):
+            raise ValueError("这是夸克分享链接，请直接保存到夸克网盘")
         if item.get("magnet"):
             norm_mag, _ = normalize_magnet(item["magnet"])
             return norm_mag
@@ -194,14 +215,15 @@ class Engine:
         if not downloader_id:
             choices = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
             if choices:
-                # Prefer native p115 over cd2 if both exist
-                p115s = [c for c in choices if c["kind"] == "p115"]
-                downloader_id = (p115s[0] if p115s else choices[0])["id"]
+                downloader_id = choices[0]["id"]
         item = self.store.resource(rid)
         c = self.store.connection(downloader_id, private=True)
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
-            raise ValueError("请选择有效资源和已启用的 115 连接")
-        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/Cue影音"))
+            raise ValueError("请选择有效资源和已启用的夸克网盘连接")
+        if item.get("provider") != "quark" or not item.get("share_url"):
+            raise ValueError("当前仅支持夸克分享链接，请先安装并配置 PanSou 夸克片源")
+        share_url = with_passcode(str(item["share_url"]), str(item.get("passcode") or ""))
+        return self.store.enqueue_quark(item["title"], share_url, c["id"], c["config"].get("root", "/Cue影音"))
 
     def tick(self):
         with self._tick_lock:
@@ -235,34 +257,32 @@ class Engine:
                 remote = self.downloader_factory(connection)
                 remote.prepare(task["folder"])
             except Exception as exc:
-                if isinstance(exc, P115AuthError):
+                if isinstance(exc, QuarkAuthError):
                     self._report_auth_expired(str(exc))
                 if is_safe_user_error(exc):
                     msg = str(exc)
                 else:
-                    msg = (
-                        "准备 115 目录失败，请检查扫码登录态与目录权限"
-                        if connection and connection.get("kind") == "p115"
-                        else "准备目录失败；请检查 CD2 连接和目录权限"
-                    )
+                    msg = "准备夸克目录失败，请检查夸克登录态与目录权限"
                 with self.lock:
                     self.store.update_task(task["id"], status="failed", message=msg)
             else:
                 try:
-                    remote.submit(task["magnet"], task["folder"])
+                    target = task.get("resource_url") if task.get("provider") == "quark" else task.get("magnet")
+                    remote_id = remote.submit(target, task["folder"])
+                    fields = {"status": "submitted", "message": "已提交到夸克转存队列，等待远端完成"}
+                    if isinstance(remote_id, str) and remote_id.strip():
+                        fields["remote_id"] = remote_id.strip()
                     with self.lock:
-                        self.store.update_task(
-                            task["id"], status="submitted", message="已提交到离线队列，等待远端下载"
-                        )
+                        self.store.update_task(task["id"], **fields)
                 except Exception as exc:
-                    if isinstance(exc, P115AuthError):
+                    if isinstance(exc, QuarkAuthError):
                         self._report_auth_expired(str(exc))
                     if is_safe_user_error(exc):
                         with self.lock:
                             self.store.update_task(
                                 task["id"],
                                 status="failed",
-                                message=str(exc).strip() or "115 离线添加失败，请检查配额或登录状态",
+                                message=str(exc).strip() or "夸克转存失败，请检查登录状态或空间余量",
                             )
                     else:
                         with self.lock:
@@ -291,32 +311,20 @@ class Engine:
                         remotes_cache[did] = (remote, connection)
                     else:
                         remote, connection = remote_entry
-                    status = remote.status(task["info_hash"], task["folder"])
+                    status_fn = getattr(remote, "status_task", None)
+                    status = status_fn(task) if callable(status_fn) else remote.status(task["info_hash"], task["folder"])
                     if status["status"] == "finished" or task["status"] == "downloaded":
                         self._safe_update_polled_task(
-                            task["id"], status="downloaded", progress=100, message="下载完成，正在验证媒体文件"
+                            task["id"], status="downloaded", progress=100, message="夸克转存完成，正在验证媒体文件"
                         )
                         files = remote.media_files(task["folder"])
-                        fallback_from_existing = False
-                        if (
-                            not files
-                            and status.get("file_id")
-                            and hasattr(remote, "media_files_by_cid")
-                        ):
-                            files = remote.media_files_by_cid(status["file_id"], prefix=task["folder"])
-                            fallback_from_existing = bool(files)
                         if files:
                             self._verify_retries.pop(task["id"], None)
-                            done_msg = (
-                                "115 离线已完成（命中既有离线目录媒体文件）"
-                                if fallback_from_existing
-                                else "远端下载完成，媒体文件已验证"
-                            )
                             if self._safe_update_polled_task(
                                 task["id"],
                                 status="completed",
                                 files=files,
-                                message=done_msg,
+                                message="夸克转存完成，媒体文件已验证",
                             ):
                                 self.store.event("任务完成，媒体文件已验证")
                         else:
@@ -326,25 +334,22 @@ class Engine:
                                 self._safe_update_polled_task(
                                     task["id"],
                                     status="needs_review",
-                                    message="远端已完成但目标目录未检出媒体文件，请在网盘核对",
+                                    message="夸克转存已完成但目标目录未检出媒体文件，请在夸克网盘核对",
                                 )
                             else:
                                 self._verify_retries[task["id"]] = tries
                     elif status["status"] in ("pending", "downloading"):
                         self._verify_retries.pop(task["id"], None)
                         self._safe_update_polled_task(
-                            task["id"], status="downloading", progress=status["progress"], message="远端正在下载"
+                            task["id"], status="downloading", progress=status["progress"], message="夸克正在转存"
                         )
                     elif status["status"] == "error":
                         self._verify_retries.pop(task["id"], None)
-                        err_msg = (
-                            "115 离线下载失败，可稍后重试"
-                            if connection.get("kind") == "p115"
-                            else "远端下载失败，请先处理 CD2 中的失败任务再重试"
+                        self._safe_update_polled_task(
+                            task["id"], status="failed", message="夸克转存失败，可稍后重试"
                         )
-                        self._safe_update_polled_task(task["id"], status="failed", message=err_msg)
-                except P115AuthError as exc:
-                    msg = str(exc) or "115 登录态已过期，请重新扫码绑定"
+                except QuarkAuthError as exc:
+                    msg = str(exc) or "夸克登录已失效，请重新扫码绑定"
                     self._report_auth_expired(msg)
                     self._safe_update_polled_task(task["id"], message=msg)
                 except Exception as exc:
@@ -608,32 +613,17 @@ class Engine:
         if result_box["error"]:
             raise ValueError(result_box["error"])
 
-    def promote_ready_magnets_to_drive(self, downloader_id: str) -> int:
-        c = self.store.connection(downloader_id, private=True)
-        if not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
-            return 0
-        root = c["config"].get("root", "/Cue影音")
-        promoted = 0
-        for row in self.store.watchlist():
-            if row["status"] != "ready_magnet" or not row.get("best_magnet"):
-                continue
-            try:
-                task = self.store.enqueue(row["title"], row["best_magnet"], downloader_id, root)
-                with self.store.db() as db:
-                    db.execute(
-                        "UPDATE watchlist SET status='queued', task_id=? WHERE id=?",
-                        (task["id"], row["id"]),
-                    )
-                promoted += 1
-            except Exception:
-                with self.store.db() as db:
-                    db.execute(
-                        "UPDATE watchlist SET status='waiting', last_search=0 WHERE id=?",
-                        (row["id"],),
-                    )
-        if promoted:
-            self.wake()
-        return promoted
+    def reset_ready_targets(self) -> int:
+        """Drop cached magnet targets so they are re-searched as Quark shares."""
+        with self.store.write_db() as db:
+            cur = db.execute(
+                "UPDATE watchlist SET status='waiting', last_search=0, best_magnet='' "
+                "WHERE status='ready_magnet'"
+            )
+            changed = cur.rowcount
+        if changed:
+            self.trigger_search_async()
+        return changed
 
     def search_waiting(self):
         self._search_pending = True
@@ -649,7 +639,7 @@ class Engine:
     def _search_waiting_inner(self):
         drive_conns = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
         drive_ids = {c["id"] for c in drive_conns}
-        mode = self.store.get_setting("mode", "") or ("115" if drive_conns else "magnet")
+        mode = self.store.get_setting("mode", "") or ("quark" if drive_conns else "magnet")
         magnet_mode = mode == "magnet"
         for item in self.store.watchlist():
             if self.stop_event.is_set():
@@ -660,10 +650,10 @@ class Engine:
             sub = self.store.subscription(item["subscription_id"])
             if not sub or not sub.get("enabled"):
                 continue
-            want_auto_dl = bool(sub.get("auto_download")) and bool(drive_conns)
+            want_auto_dl = bool(sub.get("auto_download")) and bool(drive_conns) and mode == "quark"
             if not want_auto_dl and not magnet_mode:
                 continue
-            search_res = self.search(item["title"])
+            search_res = self.search(item["title"], provider="quark" if mode == "quark" else "magnet")
             items_found = search_res.get("items") or []
             had_error = bool(search_res.get("errors")) and not items_found
             short_retry_ts = now - 6 * 3600 + 180

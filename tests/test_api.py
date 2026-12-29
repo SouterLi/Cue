@@ -27,14 +27,14 @@ def test_import_search_download_and_secret_redaction(tmp_path):
     conn = c.post(
         "/api/connections",
         json={
-            "name": "CD2",
-            "kind": "cd2",
-            "config": {"url": "http://localhost:19798", "token": "never-return-this", "root": "/115/Movies"},
+            "name": "夸克",
+            "kind": "quark",
+            "config": {"cookie": "__puus=never-return-this", "root": "/Cue影音"},
         },
     )
     assert conn.status_code == 200
     assert "never-return-this" not in c.get("/api/connections").text
-    r = c.post("/api/import", json={"title": "Example Film", "magnet": "magnet:?xt=urn:btih:" + "ab" * 20})
+    r = c.post("/api/import", json={"title": "Example Film", "magnet": "https://pan.quark.cn/s/abcdef?pwd=1234"})
     assert r.status_code == 200
     results = c.get("/api/search", params={"q": "Example"}).json()["items"]
     assert len(results) == 1
@@ -68,7 +68,9 @@ def test_browser_page_contains_real_application_shell(tmp_path):
     assert "<title>Cue" in html
     assert "想看电影？Cue 一下就好" in html
     assert "/static/app.js" in html
+    assert "/static/qrcode.min.js" in html
     assert c.get("/static/app.js").status_code == 200
+    assert c.get("/static/qrcode.min.js").status_code == 200
     poster = c.get("/static/posters/dune2.jpg")
     assert poster.status_code == 200
     assert poster.headers["cache-control"] == "public, max-age=604800"
@@ -80,9 +82,9 @@ def test_validation_does_not_echo_credentials(tmp_path):
     r = c.post(
         "/api/connections",
         json={
-            "name": "CD2",
-            "kind": "cd2",
-            "config": {"url": "http://localhost:19798", "token": {"password": "credential-never-echo"}},
+            "name": "夸克",
+            "kind": "quark",
+            "config": {"cookie": {"password": "credential-never-echo"}, "root": "/Cue影音"},
         },
     )
     assert r.status_code == 422
@@ -103,10 +105,10 @@ def test_uncertain_task_requires_explicit_confirmation_to_retry(tmp_path):
 
 def test_library_browses_existing_files_within_configured_root(tmp_path, monkeypatch):
     c, _ = app(tmp_path)
-    root = "/115/Movies"
+    root = "/Movies"
     conn = c.post(
         "/api/connections",
-        json={"name": "My 115", "kind": "cd2", "config": {"url": "http://localhost:19798", "root": root}},
+        json={"name": "My 夸克", "kind": "quark", "config": {"cookie": "__puus=test", "root": root}},
     ).json()
     calls = []
 
@@ -121,16 +123,16 @@ def test_library_browses_existing_files_within_configured_root(tmp_path, monkeyp
         def close(self):
             pass
 
-    monkeypatch.setattr("cinebridge.app.CD2", Drive)
+    monkeypatch.setattr("cinebridge.app.QuarkDirect", Drive)
     url = "/api/library/browse"
     response = c.get(url, params={"connection_id": conn["id"]})
     assert response.status_code == 200
     assert response.json()["items"][0]["name"] == "Example.mkv"
     assert calls == [root]
     assert (
-        c.get(url, params={"connection_id": conn["id"], "path": "/115/Movies/../Secrets"}).status_code == 400
+        c.get(url, params={"connection_id": conn["id"], "path": "/Movies/../Secrets"}).status_code == 400
     )
-    assert c.get(url, params={"connection_id": conn["id"], "path": "/115/Movies-other"}).status_code == 400
+    assert c.get(url, params={"connection_id": conn["id"], "path": "/Movies-other"}).status_code == 400
     assert calls == [root]
 
 
@@ -150,18 +152,18 @@ def test_subscription_update_and_sync_preserve_baseline(tmp_path, monkeypatch):
     assert c.get("/api/tasks").json() == []
 
 
-def test_download_automatically_uses_only_enabled_115_connection(tmp_path):
+def test_download_automatically_uses_enabled_quark_connection(tmp_path):
     c, _ = app(tmp_path)
     conn = c.post(
         "/api/connections",
         json={
-            "name": "My 115",
-            "kind": "cd2",
-            "config": {"url": "http://localhost:19798", "root": "/115/Movies"},
+            "name": "My 夸克",
+            "kind": "quark",
+            "config": {"cookie": "__puus=test", "root": "/Movies"},
         },
     ).json()
     item = c.post(
-        "/api/import", json={"title": "Example", "magnet": "magnet:?xt=urn:btih:" + "cd" * 20}
+        "/api/import", json={"title": "Example", "magnet": "https://pan.quark.cn/s/abcdef"}
     ).json()
     r = c.post("/api/tasks", json={"resource_id": item["id"]})
     assert r.status_code == 200

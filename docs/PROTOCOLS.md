@@ -3,15 +3,16 @@
 The application is an independent implementation. No private program source,
 credentials, resource index, protobuf module or configuration was imported.
 
-- CloudDrive2 official developer guide: https://www.clouddrive2.com/api/CloudDrive2_gRPC_API_Guide.html
-- Published CD2 wire schema: https://www.clouddrive2.com/api/clouddrive.proto
+- Quark Cloud Drive web API (community reverse-engineered): https://github.com/wlor0623/quark-api
+- PanSou search API: https://github.com/fish2018/pansou
 - AList filesystem API: https://alistgo.com/guide/api/fs
 - BitTorrent v1 metainfo: https://www.bittorrent.org/beps/bep_0003.html
 
-`cd2.py` declares only 12 necessary wire message shapes (27 fields) through the
-protobuf descriptor API. Field names/numbers and RPC paths follow the public
-protocol. This repository does not redistribute CD2 or its full generated SDK.
-It uses user-created API tokens with `authorization: Bearer ...` metadata.
+`quark.py` implements the small, user-facing Quark web API subset needed by Cue:
+QR login, directory listing/creation, share token/detail, share save, and task
+polling. Quark's APIs are not an officially published personal-drive API; they
+may change or rate-limit requests. `pansou.py` consumes a user-configured PanSou
+HTTP endpoint and never bundles a public search instance.
 
 No standalone stable official Douban watchlist API is assumed. The optional
 connector parses the user's public movie-list HTML, checks pagination and declared

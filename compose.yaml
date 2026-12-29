@@ -1,20 +1,22 @@
 services:
-  cinebridge:
+  cue:
     build: .
-    image: cinebridge:local
+    image: cue-quark:local
+    container_name: cue-quark
     init: true
     restart: unless-stopped
     ports:
       - "${CUE_BIND:-0.0.0.0}:${CUE_PORT:-${CINEBRIDGE_PORT:-8766}}:8766"
     environment:
+      - TZ=Asia/Shanghai
+      - CUE_PANSOU_URL=${CUE_PANSOU_URL:-http://pansou:8888}
+      - CUE_PANSOU_TOKEN=${CUE_PANSOU_TOKEN:-}
       - CUE_SOURCE_URL=${CUE_SOURCE_URL:-}
       - CUE_SOURCE_KIND=${CUE_SOURCE_KIND:-gateway}
       - CUE_SOURCE_TOKEN=${CUE_SOURCE_TOKEN:-}
       - CUE_SOURCE_ROOT=${CUE_SOURCE_ROOT:-/}
     volumes:
-      - cinebridge-data:/data
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - cue-data:/data
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -27,5 +29,15 @@ services:
       options:
         max-size: "20m"
         max-file: "3"
+
+  pansou:
+    image: ghcr.io/fish2018/pansou:latest
+    container_name: pansou
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    ports:
+      - "${PANSOU_PORT:-8888}:8888"
+
 volumes:
-  cinebridge-data:
+  cue-data:

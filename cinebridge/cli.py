@@ -13,7 +13,7 @@ import httpx
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="cinebridge", description="Cue · 搜片、豆瓣追更、115 自动入库")
+    p = argparse.ArgumentParser(prog="cinebridge", description="Cue · 搜片、豆瓣追更、夸克自动入库")
     p.add_argument("--url", default=os.environ.get("CINEBRIDGE_URL", "http://127.0.0.1:8766"))
     p.add_argument(
         "--data", default=os.environ.get("CINEBRIDGE_DATA", str(Path.home() / ".local/share/cinebridge"))
@@ -29,7 +29,7 @@ def parser():
     search = sub.add_parser("search", help="搜索用户自己的资源源")
     search.add_argument("query")
     search.add_argument("--json", action="store_true")
-    imp = sub.add_parser("import", help="导入磁力或种子，不自动下载")
+    imp = sub.add_parser("import", help="导入磁力、种子或夸克分享链接，不自动下载")
     imp.add_argument("--title", required=True)
     group = imp.add_mutually_exclusive_group(required=True)
     group.add_argument("--magnet")
@@ -38,7 +38,7 @@ def parser():
     imp.add_argument("--json", action="store_true")
     download = sub.add_parser("download")
     download.add_argument("resource_id")
-    download.add_argument("--to", default="", help="多个 CD2 连接时选择保存位置")
+    download.add_argument("--to", default="", help="多个夸克连接时选择保存位置")
     download.add_argument("--json", action="store_true")
     export = sub.add_parser("export", help="把搜索结果导出为逐行磁力链接")
     export.add_argument("query")
@@ -50,13 +50,13 @@ def parser():
             cmd.add_argument(
                 "--confirm-not-submitted",
                 action="store_true",
-                help="已手动确认 CD2 没有此任务，允许重试不确定的提交",
+                help="已手动确认夸克没有此任务，允许重试不确定的提交",
             )
     conn = sub.add_parser("connections")
     conn.add_argument("--json", action="store_true")
     conn_sub = conn.add_subparsers(dest="action")
     add = conn_sub.add_parser("add")
-    add.add_argument("--kind", choices=["cd2", "alist", "json", "gateway"], required=True)
+    add.add_argument("--kind", choices=["alist", "json", "gateway", "pansou"], required=True)
     add.add_argument("--name", required=True)
     add.add_argument("--endpoint", required=True)
     add.add_argument("--root", default="/")
@@ -168,9 +168,12 @@ def main():
                         raise ValueError("部分资源源失败，未导出不完整结果")
                     if len(result["items"]) > 100:
                         raise ValueError("单次最多导出 100 条，请缩小搜索范围")
-                    lines = [
-                        request("/resources/" + r["id"] + "/resolve", {})["magnet"] for r in result["items"]
-                    ]
+                    lines = []
+                    for r in result["items"]:
+                        resolved = request("/resources/" + r["id"] + "/resolve", {})
+                        value = resolved.get("magnet") or resolved.get("share_url") or ""
+                        if value:
+                            lines.append(value)
                     print("\n".join(lines))
                     return
             elif cmd == "import":
@@ -238,7 +241,7 @@ def main():
                             "config": {
                                 "url": args.endpoint,
                                 "token": secret,
-                                **({} if args.kind == "gateway" else {"root": args.root}),
+                                **({} if args.kind in ("gateway", "pansou") else {"root": args.root}),
                             },
                         },
                     )

@@ -188,7 +188,7 @@ function Fetch-CueSource([string]$DestDir) {
             throw (_CueMsg "6Kej5Y6LIEN1ZSDlronoo4XljIXlpLHotKXvvIzor7fmo4Dmn6Xno4Hnm5jnqbrpl7TkuI7nm67lvZXmnYPpmZDjgII=")
         }
         New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
-        $SyncItems = @("cinebridge", "scripts", "pyproject.toml", "requirements.lock", "compose.yaml", "docker-compose.fnos.yml", "Dockerfile", ".dockerignore", "README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md")
+        $SyncItems = @("cinebridge", "scripts", "pyproject.toml", "requirements.lock", "compose.yaml", "docker-compose.zspace.yml", "docker-compose.prebuilt.yml", "Dockerfile", ".dockerignore", "README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md")
         foreach ($Item in $SyncItems) {
             $SrcItem = Join-Path $TmpExtract $Item
             $DstItem = Join-Path $DestDir $Item

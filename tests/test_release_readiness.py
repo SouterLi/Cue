@@ -76,7 +76,7 @@ def test_demo_mode_allows_search_and_blocks_all_private_mutations(tmp_path):
     st = client.get("/api/cue/state").json()
     assert st["demo_mode"] is True
     assert st["mode"] == "magnet"
-    assert st["has_115"] is False
+    assert st["has_quark"] is False
 
     sr = client.get("/api/search?q=星际穿越")
     assert sr.status_code == 200
@@ -89,8 +89,8 @@ def test_demo_mode_allows_search_and_blocks_all_private_mutations(tmp_path):
 
     for method, path, payload in [
         ("POST", "/api/cue/douban", {"input": "ahbei", "enabled": True}),
-        ("POST", "/api/cue/mode", {"mode": "115", "setup_done": True}),
-        ("POST", "/api/115/qr/start", {"app": "alipaymini"}),
+        ("POST", "/api/cue/mode", {"mode": "quark", "setup_done": True}),
+        ("POST", "/api/quark/qr/start", {}),
         ("POST", "/api/connections", {"name": "x", "kind": "json", "config": {"url": "https://a.com"}}),
         ("POST", "/api/tasks", {"resource_id": rid}),
     ]:
@@ -224,22 +224,20 @@ def test_parse_release_handles_numeric_and_scifi_year_titles():
     assert choose_candidate("奥本海默", 2023, [r3]) is not None
 
 
-def test_deleting_or_cancelling_task_releases_watchlist_and_promotes_ready_magnets(tmp_path):
+def test_deleting_task_releases_watchlist(tmp_path):
     app = create_app(tmp_path, worker=False, use_default_source=False)
     store = app.state.store
     engine = app.state.engine
     drive = store.save_connection(
-        {"name": "115", "kind": "p115", "config": {"cookie": "UID=1_A_1", "root": "/Cue影音"}}
+        {"name": "夸克", "kind": "quark", "config": {"cookie": "__puus=test", "root": "/Cue影音"}}
     )
     sub = store.save_subscription({"name": "豆瓣", "user_id": "u1", "statuses": ["wish"], "initialized": True})
     engine.ingest(sub["id"], [{"subject_id": "100", "title": "星际穿越", "year": 2014}])
     wl = store.watchlist()[0]
 
-    # Simulate ready_magnet promoted when switching to 115
-    mag = "magnet:?xt=urn:btih:" + "4d" * 20
+    task = store.enqueue_quark("星际穿越", "https://pan.quark.cn/s/abc", drive["id"], "/Cue影音")
     with store.db() as db:
-        db.execute("UPDATE watchlist SET status='ready_magnet', best_magnet=? WHERE id=?", (mag, wl["id"]))
-    assert engine.promote_ready_magnets_to_drive(drive["id"]) == 1
+        db.execute("UPDATE watchlist SET status='queued', task_id=? WHERE id=?", (task["id"], wl["id"]))
     wl_q = store.watchlist()[0]
     assert wl_q["status"] == "queued" and wl_q["task_id"]
 

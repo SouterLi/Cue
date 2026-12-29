@@ -103,7 +103,7 @@ sync_source_tree() {
   [[ -f "$src/pyproject.toml" ]] || return 1
   mkdir -p "$dst"
   local item
-  for item in cinebridge scripts pyproject.toml requirements.lock compose.yaml docker-compose.fnos.yml Dockerfile .dockerignore README.md LICENSE SECURITY.md CONTRIBUTING.md; do
+  for item in cinebridge scripts pyproject.toml requirements.lock compose.yaml docker-compose.zspace.yml docker-compose.prebuilt.yml Dockerfile .dockerignore README.md LICENSE SECURITY.md CONTRIBUTING.md; do
     if [[ -e "$src/$item" ]]; then
       if [[ -d "$src/$item" ]]; then
         rm -rf "$dst/${item}.cue-new"

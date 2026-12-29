@@ -9,12 +9,12 @@ def setup(tmp_path, remote):
     s = Store(tmp_path)
     c = s.save_connection(
         {
-            "name": "CD2",
-            "kind": "cd2",
-            "config": {"url": "http://localhost:19798", "token": "x", "root": "/115/Movies"},
+            "name": "夸克",
+            "kind": "quark",
+            "config": {"cookie": "__puus=test", "root": "/Movies"},
         }
     )
-    t = s.enqueue("Test", "magnet:?xt=urn:btih:" + "ab" * 20, c["id"], "/115/Movies")
+    t = s.enqueue_quark("Test", "https://pan.quark.cn/s/abcd", c["id"], "/Movies")
     return s, Engine(s, downloader_factory=lambda c: remote), t
 
 
@@ -45,7 +45,7 @@ def test_submit_then_verify_files_before_completion(tmp_path):
     remote.state = "finished"
     e.tick()
     assert s.task(t["id"])["status"] == "downloaded"
-    remote.files = [{"name": "Test.mkv", "path": "/115/Movies/Test/Test.mkv", "size": 100}]
+    remote.files = [{"name": "Test.mkv", "path": "/Movies/Test/Test.mkv", "size": 100}]
     e.tick()
     assert s.task(t["id"])["status"] == "completed"
     assert remote.submissions == 1
@@ -67,7 +67,7 @@ def test_ambiguous_submission_never_automatically_resubmits(tmp_path):
     assert remote.submissions == 1
     assert "credential-bearing" not in str(s.task(t["id"]))
     remote.state = "finished"
-    remote.files = [{"name": "Test.mp4", "size": 100, "path": "/115/Movies/Test/Test.mp4"}]
+    remote.files = [{"name": "Test.mp4", "size": 100, "path": "/Movies/Test/Test.mp4"}]
     e.tick()
     assert s.task(t["id"])["status"] == "completed"
 
