@@ -1,6 +1,7 @@
 # 极空间 ZOS 快速部署：复用上游镜像的 Python 环境，再把本仓库的 cinebridge 目录挂进容器。
 # 1. 把本仓库上传到极空间（例如放到 个人空间/Cue），找到 cinebridge 目录的容器可见路径；
 # 2. 把下面 volumes 第一行的「/极空间/Cue/cinebridge」改成你在极空间 Docker 里“查询路径”得到的真实路径；
+#    极空间真实路径通常形如 /share/Cue/cinebridge 或 /你的存储池名称/Cue/cinebridge，以查询结果为准，整段用双引号包住；
 # 3. 粘贴到 极空间 Docker -> Compose -> 新增项目，启动。
 # 注意：上游镜像只提供运行环境，代码以挂载进来的本仓库为准；无需自己构建镜像。
 services:
@@ -16,7 +17,7 @@ services:
       - PYTHONPATH=/app
       - CUE_PANSOU_URL=http://pansou:8888
     volumes:
-      - /极空间/Cue/cinebridge:/app/cinebridge:ro
+      - "/极空间/Cue/cinebridge:/app/cinebridge:ro"
       - cue-data:/data
     security_opt:
       - no-new-privileges:true

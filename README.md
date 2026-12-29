@@ -47,7 +47,7 @@ Cue ── 夸克 App 扫码登录，提交分享转存
 ### 方案 A：不构建镜像（推荐，直接用上游镜像 + 挂载源码）
 
 1. 把本仓库上传到极空间（例如放到「个人空间 → Cue」）。
-2. 在极空间 Docker 文件选择器里找到 `Cue/cinebridge` 目录，复制它的真实路径（不同 ZOS 版本路径不同，可能是 `/share/...` 或 `/volume1/...`）。
+2. 找到 `Cue/cinebridge` 目录在宿主机上的真实路径：在极空间「Docker → Compose → 新增项目」的路径/存储区域点「浏览目录」，选中 `Cue/cinebridge` 后点「查询路径」复制。若 Compose 页面没有该按钮，可先到「Docker → 容器 → 新增」的存储路径区域点「浏览目录」→ 选中目录 →「查询路径」复制，然后取消创建。不同 ZOS 版本路径不同，常见格式是 `/share/...` 或 `/你的存储池名称/...`。
 3. 在极空间「Docker → Compose → 新增项目」，粘贴下面配置，并把 `/极空间/Cue/cinebridge` 替换成上一步的真实路径：
 
 ```yaml
@@ -64,7 +64,7 @@ services:
       - PYTHONPATH=/app
       - CUE_PANSOU_URL=http://pansou:8888
     volumes:
-      - /极空间/Cue/cinebridge:/app/cinebridge:ro
+      - "/极空间/Cue/cinebridge:/app/cinebridge:ro"
       - cue-data:/data
     security_opt:
       - no-new-privileges:true
