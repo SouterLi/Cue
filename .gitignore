@@ -1,0 +1,16 @@
+.venv/
+.venv-cue/
+cue-data/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.env
+data/
+*.db*
+*.key
+*.log
+.DS_Store
+artifacts/
