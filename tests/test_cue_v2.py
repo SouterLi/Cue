@@ -184,6 +184,40 @@ def test_engine_magnet_mode_caches_best_magnet(tmp_path):
     assert wl[0]["best_resolution"] == 2160
 
 
+def test_quark_shortcut_returns_share_link_with_legacy_fields(tmp_path):
+    app = create_app(tmp_path, worker=False, use_default_source=False)
+    store = app.state.store
+    store.save_connection(
+        {"name": "夸克", "kind": "quark", "config": {"cookie": "__puus=test", "root": "/Cue影音"}}
+    )
+    store.set_setting("mode", "quark")
+    store.cache_resource(
+        {
+            "title": "沙丘2",
+            "name": "沙丘2.2024.2160p.HDR",
+            "year": 2024,
+            "resolution": 2160,
+            "provider": "quark",
+            "share_url": "https://pan.quark.cn/s/abcdef",
+            "passcode": "",
+            "size": 1,
+            "format": "quark",
+        },
+        "import",
+    )
+    client = TestClient(app)
+    response = client.post(
+        "/api/cue/shortcut",
+        json={"text": "《沙丘2》", "auto_enqueue": False},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["provider"] == "quark"
+    assert body["magnet"] == "https://pan.quark.cn/s/abcdef"
+    assert body["share_url"] == "https://pan.quark.cn/s/abcdef"
+
+
 def test_store_purges_legacy_115_connections(tmp_path):
     store = Store(tmp_path)
     with store.write_db() as db:

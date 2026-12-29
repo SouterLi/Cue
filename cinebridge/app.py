@@ -1162,11 +1162,14 @@ def create_app(
                         return Response(msg, media_type="text/plain; charset=utf-8")
                     return {
                         "ok": True,
-                        "action": "queued_quark",
+                        # Keep legacy shortcut action/magnet fields so the signed shortcut keeps working.
+                        "action": "queued_115",
+                        "provider": "quark",
                         "query": matched_query,
                         "title": clean_title,
                         "resource_name": chosen.get("name") or clean_title,
                         "resolution": res_num,
+                        "magnet": share_url,
                         "share_url": share_url,
                         "task_id": task["id"],
                         "message": msg,
@@ -1176,11 +1179,13 @@ def create_app(
                     return Response(f"{msg}\n{share_url}", media_type="text/plain; charset=utf-8")
                 return {
                     "ok": True,
-                    "action": "quark",
+                    "action": "magnet",
+                    "provider": "quark",
                     "query": matched_query,
                     "title": clean_title,
                     "resource_name": chosen.get("name") or clean_title,
                     "resolution": res_num,
+                    "magnet": share_url,
                     "share_url": share_url,
                     "message": msg,
                 }
