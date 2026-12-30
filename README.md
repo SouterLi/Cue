@@ -110,7 +110,7 @@ docker save cue-quark:latest -o cue-quark.tar
 
 ### 方案 C：GitHub Actions 自动构建镜像（长期更新推荐）
 
-仓库内的 [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml) 会在 push 到 `main` 时自动构建并推送镜像：
+仓库内的 [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml) 会在 push 到 `main` 或 `quark-edition` 时自动构建并推送镜像：
 
 ```text
 ghcr.io/<你的 GitHub 用户名>/cue-quark:latest
