@@ -12,6 +12,7 @@ import logging
 import posixpath
 import random
 import re
+import threading
 import time
 import uuid
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
@@ -42,6 +43,13 @@ MEDIA_EXTS = {
 _AUTH_CODES = {401, 31001, 11001, 10001}
 logger = logging.getLogger("uvicorn.error")
 _last_qr_wait_log = 0.0
+# Quark binds the QR scan to the _UP_* session cookies returned by
+# getTokenForQrcodeLogin. Polling without them returns 50004002 after the
+# phone confirms. Keep cookies + request_id per token until login finishes.
+_QR_SESSIONS: dict[str, dict] = {}
+_QR_SESSIONS_LOCK = threading.Lock()
+_QR_SESSION_TTL = 300.0
+_MAX_QR_SESSIONS = 8
 
 
 def _now_ms() -> int:
@@ -166,34 +174,96 @@ def _build_login_url(token: str) -> str:
     return f"https://su.quark.cn/4_eMHBJ?{query}"
 
 
+def _store_qr_session(token: str, request_id: str, cookies: dict[str, str]) -> None:
+    now = time.time()
+    with _QR_SESSIONS_LOCK:
+        for key, session in list(_QR_SESSIONS.items()):
+            if now - float(session.get("created", 0)) > _QR_SESSION_TTL:
+                _QR_SESSIONS.pop(key, None)
+        while len(_QR_SESSIONS) >= _MAX_QR_SESSIONS:
+            oldest = min(
+                _QR_SESSIONS,
+                key=lambda key: float(_QR_SESSIONS[key].get("created", 0)),
+            )
+            _QR_SESSIONS.pop(oldest, None)
+        _QR_SESSIONS[token] = {
+            "cookies": dict(cookies),
+            "request_id": request_id,
+            "service_ticket": "",
+            "created": now,
+            "scanned_logged": False,
+        }
+
+
+def _get_qr_session(token: str) -> dict | None:
+    now = time.time()
+    with _QR_SESSIONS_LOCK:
+        session = _QR_SESSIONS.get(token)
+        if not session:
+            return None
+        if now - float(session.get("created", 0)) > _QR_SESSION_TTL:
+            _QR_SESSIONS.pop(token, None)
+            return None
+        return {
+            "cookies": dict(session.get("cookies") or {}),
+            "request_id": str(session.get("request_id") or ""),
+            "service_ticket": str(session.get("service_ticket") or ""),
+            "created": float(session.get("created", 0)),
+            "scanned_logged": bool(session.get("scanned_logged", False)),
+        }
+
+
+def _update_qr_session(token: str, cookies: dict[str, str], **flags: object) -> None:
+    with _QR_SESSIONS_LOCK:
+        session = _QR_SESSIONS.get(token)
+        if not session:
+            return
+        session.setdefault("cookies", {}).update(cookies)
+        session.update(flags)
+
+
+def _drop_qr_session(token: str) -> None:
+    with _QR_SESSIONS_LOCK:
+        _QR_SESSIONS.pop(token, None)
+
+
 def qr_start() -> dict:
     request_id = str(uuid.uuid4())
     url = (
         "https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin"
         f"?client_id={QR_CLIENT_ID}&v=1.2&request_id={quote(request_id)}"
     )
+    cookies: dict[str, str] = {}
     try:
         with _http_client(host_hint="uop.quark.cn") as http:
             resp = http.get(url)
             resp.raise_for_status()
             obj = _json_or_error(resp, "获取夸克登录二维码")
+            _merge_client_cookies(cookies, http)
     except httpx.HTTPError:
         raise ValueError("无法连接夸克登录服务，请检查网络后重试") from None
     members = (obj.get("data") or {}).get("members") or {}
     token = str(members.get("token") or (obj.get("data") or {}).get("token") or "")
     if not token:
         raise ValueError("无法获取夸克登录二维码，请稍后重试")
+    _store_qr_session(token, request_id, cookies)
+    logger.warning(
+        "Quark QR session started; cookie keys=%s",
+        sorted(cookies.keys()),
+    )
     login_url = _build_login_url(token)
     return {
         "token": token,
         "login_url": login_url,
-        "expires_at": int(time.time()) + 120,
-        "expires_in": 120,
+        "expires_at": int(time.time()) + int(_QR_SESSION_TTL),
+        "expires_in": int(_QR_SESSION_TTL),
     }
 
 
-def _complete_cookie(service_ticket: str) -> tuple[str, str, str]:
-    cookies: dict[str, str] = {}
+def _complete_cookie(
+    service_ticket: str, initial_cookies: dict[str, str] | None = None
+) -> tuple[str, str, str]:
+    cookies: dict[str, str] = dict(initial_cookies or {})
     try:
         def fetch(url: str, params: dict | None = None) -> httpx.Response:
             with _http_client(host_hint="pan.quark.cn") as http:
@@ -287,49 +357,91 @@ def qr_poll(token: str) -> dict:
     global _last_qr_wait_log
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", token or ""):
         raise ValueError("无效的二维码标识")
-    request_id = str(uuid.uuid4())
-    url = (
-        "https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken"
-        f"?client_id={QR_CLIENT_ID}&v=1.2&token={quote(token)}&request_id={quote(request_id)}"
-    )
-    try:
-        with _http_client(host_hint="uop.quark.cn") as http:
-            resp = http.get(url)
-            resp.raise_for_status()
-            obj = _json_or_error(resp, "轮询夸克登录状态")
-    except httpx.HTTPError:
-        return {"state": "waiting", "message": "等待手机扫码确认"}
-    members = (obj.get("data") or {}).get("members") or {}
-    data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
-    service_ticket = str(
-        members.get("service_ticket") or data.get("service_ticket") or obj.get("service_ticket") or ""
-    )
+    session = _get_qr_session(token)
+    if session is None:
+        return {"state": "expired", "message": "二维码会话已过期，请点击刷新"}
+    cookies = session["cookies"]
+    request_id = session["request_id"]
+    service_ticket = session["service_ticket"]
     if not service_ticket:
+        url = (
+            "https://uop.quark.cn/cas/ajax/getServiceTicketByQrcodeToken"
+            f"?client_id={QR_CLIENT_ID}&v=1.2&token={quote(token)}&request_id={quote(request_id)}"
+        )
         try:
-            status = int(obj.get("status") or obj.get("code") or 0)
-        except (TypeError, ValueError):
-            status = 0
-        if status == 50004001:
-            now = time.time()
-            if now - _last_qr_wait_log > 30:
-                _last_qr_wait_log = now
-                logger.warning("Quark QR poll still waiting for phone confirmation (status=50004001)")
+            with _http_client(_cookie_header_from_map(cookies), host_hint="uop.quark.cn") as http:
+                resp = http.get(url)
+                resp.raise_for_status()
+                obj = _json_or_error(resp, "轮询夸克登录状态")
+                _merge_client_cookies(cookies, http)
+        except httpx.HTTPError:
+            _update_qr_session(token, cookies)
             return {"state": "waiting", "message": "等待手机扫码确认"}
-        if status in (50004002, 50004003, 50004004, 50001):
-            logger.warning(
-                "Quark QR login failed/expired: status=%s message=%s", status, _api_error(obj)
-            )
-            return {"state": "expired", "message": "二维码已过期或确认失败，请刷新重试"}
-        message = _api_error(obj)
-        if "过期" in message or "expire" in message.lower() or "not found" in message.lower():
-            return {"state": "expired", "message": "二维码已过期，请刷新重试"}
-        return {"state": "waiting", "message": "等待手机扫码确认"}
+        _update_qr_session(token, cookies)
+        members = (obj.get("data") or {}).get("members") or {}
+        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+        service_ticket = str(
+            members.get("service_ticket")
+            or data.get("service_ticket")
+            or obj.get("service_ticket")
+            or ""
+        )
+        if not service_ticket:
+            try:
+                status = int(obj.get("status") or obj.get("code") or 0)
+            except (TypeError, ValueError):
+                status = 0
+            if status == 50004001:
+                now = time.time()
+                if now - _last_qr_wait_log > 30:
+                    _last_qr_wait_log = now
+                    logger.warning(
+                        "Quark QR poll still waiting for phone confirmation (status=50004001)"
+                    )
+                return {"state": "waiting", "message": "等待手机扫码确认"}
+            if status == 50004003:
+                if not session["scanned_logged"]:
+                    _update_qr_session(token, cookies, scanned_logged=True)
+                    logger.warning(
+                        "Quark QR scanned; waiting for phone confirmation (status=50004003)"
+                    )
+                return {"state": "waiting", "message": "已扫码，请在手机上点击确认登录"}
+            if status == 50004002:
+                _drop_qr_session(token)
+                logger.warning(
+                    "Quark QR login failed/expired: status=%s message=%s", status, _api_error(obj)
+                )
+                return {"state": "expired", "message": "二维码已过期，请点击刷新"}
+            if status == 50004004:
+                _drop_qr_session(token)
+                logger.warning(
+                    "Quark QR login canceled on phone: status=%s message=%s", status, _api_error(obj)
+                )
+                return {"state": "expired", "message": "手机端已取消登录，请刷新二维码"}
+            if status == 50001:
+                _drop_qr_session(token)
+                logger.warning(
+                    "Quark QR login failed/expired: status=%s message=%s", status, _api_error(obj)
+                )
+                return {"state": "expired", "message": "二维码已失效，请刷新二维码"}
+            message = _api_error(obj)
+            if "过期" in message or "expire" in message.lower() or "not found" in message.lower():
+                _drop_qr_session(token)
+                return {"state": "expired", "message": "二维码已过期，请刷新重试"}
+            _drop_qr_session(token)
+            logger.warning("Quark QR poll failed: status=%s message=%s", status, message)
+            return {"state": "expired", "message": f"扫码失败：{message or status}"}
+        _update_qr_session(token, cookies, service_ticket=service_ticket)
     try:
-        cookie, account, uid = _complete_cookie(service_ticket)
+        cookie, account, uid = _complete_cookie(service_ticket, cookies)
     except QuarkAuthError as exc:
+        _drop_qr_session(token)
         return {"state": "expired", "message": str(exc)}
     except ValueError as exc:
-        return {"state": "waiting", "message": str(exc)}
+        _update_qr_session(token, cookies, service_ticket=service_ticket)
+        logger.warning("Quark QR ticket exchange failed temporarily: %s", exc)
+        return {"state": "waiting", "message": "登录已确认，正在完成网盘绑定，请稍候"}
+    _drop_qr_session(token)
     return {
         "state": "confirmed",
         "cookie": cookie,

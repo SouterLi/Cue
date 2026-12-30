@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 from cinebridge import quark
 from cinebridge.quark import QuarkDirect, parse_share_url, with_passcode
@@ -10,6 +11,13 @@ from cinebridge.quark import QuarkDirect, parse_share_url, with_passcode
 
 def _ok(data):
     return {"status": 200, "code": 0, "success": True, "data": data}
+
+
+@pytest.fixture(autouse=True)
+def _clear_qr_sessions():
+    quark._QR_SESSIONS.clear()
+    yield
+    quark._QR_SESSIONS.clear()
 
 
 def test_parse_and_normalize_share_url():
@@ -112,9 +120,12 @@ def test_quark_direct_submit_share_and_poll_status():
 
 
 def test_complete_cookie_merges_domains_and_member_cookie(monkeypatch):
+    seen_initial = []
+
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/account/info" and "st" in request.url.params:
+            seen_initial.append(request.headers.get("cookie", ""))
             return httpx.Response(200, json={"success": True}, headers={"Set-Cookie": "__pus=abc; Path=/"})
         if path == "/list":
             return httpx.Response(200, text="ok")
@@ -144,66 +155,81 @@ def test_complete_cookie_merges_domains_and_member_cookie(monkeypatch):
         return client
 
     monkeypatch.setattr(quark, "_http_client", fake_client)
-    cookie, account, uid = quark._complete_cookie("ticket-1")
+    cookie, account, uid = quark._complete_cookie("ticket-1", {"_UP_SESSION": "first"})
+    assert seen_initial and "_UP_SESSION=first" in seen_initial[0]
     assert "__puus=xyz" in cookie
     assert account == "测试用户"
     assert uid == "888"
 
 
-def test_quark_qr_poll_statuses(monkeypatch):
-    state = {"status": 50004001}
+def test_quark_qr_poll_unknown_session():
+    assert quark.qr_poll("qrtoken12345678")["state"] == "expired"
 
-    class FakeHttp:
-        def __enter__(self):
-            return self
 
-        def __exit__(self, *args):
-            return False
+def test_quark_qr_start_keeps_session_cookie_and_request_id(monkeypatch):
+    start_request_id = {}
+    poll_requests = []
 
-        def get(self, url, **kwargs):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/cas/ajax/getTokenForQrcodeLogin":
+            start_request_id["value"] = request.url.params["request_id"]
             return httpx.Response(
                 200,
-                request=httpx.Request("GET", url),
-                json={"status": state["status"], "message": "Query result is empty"},
+                json={"status": 2000000, "data": {"members": {"token": "qrcode-token-123"}}},
+                headers={"Set-Cookie": "_UP_SESSION=first; Path=/"},
             )
-
-    monkeypatch.setattr(quark, "_http_client", lambda *args, **kwargs: FakeHttp())
-    waiting = quark.qr_poll("qrtoken12345678")
-    assert waiting["state"] == "waiting"
-    state["status"] = 50004002
-    expired = quark.qr_poll("qrtoken12345678")
-    assert expired["state"] == "expired"
-
-
-def test_quark_qr_start_and_poll(monkeypatch):
-    class FakeHttp:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def get(self, url, **kwargs):
-            request = httpx.Request("GET", url)
-            if "getTokenForQrcodeLogin" in url:
+        if path == "/cas/ajax/getServiceTicketByQrcodeToken":
+            poll_requests.append(
+                {
+                    "request_id": request.url.params["request_id"],
+                    "cookie": request.headers.get("cookie", ""),
+                }
+            )
+            if len(poll_requests) == 1:
                 return httpx.Response(
                     200,
-                    request=request,
-                    json={"status": 2000000, "data": {"members": {"token": "qrcode-token-123"}}},
+                    json={"status": 50004003, "message": "waiting for confirmation"},
+                    headers={"Set-Cookie": "_UP_SESSION=second; Path=/"},
                 )
             return httpx.Response(
                 200,
-                request=request,
                 json={"status": 2000000, "data": {"members": {"service_ticket": "ticket-1"}}},
             )
+        raise AssertionError(path)
 
-    monkeypatch.setattr(quark, "_http_client", lambda *args, **kwargs: FakeHttp())
-    monkeypatch.setattr(quark, "_complete_cookie", lambda ticket: ("__puus=abc", "测试用户", "888"))
+    def fake_client(cookie="", host_hint=""):
+        client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+        if cookie:
+            client.headers["Cookie"] = cookie
+        return client
+
+    monkeypatch.setattr(quark, "_http_client", fake_client)
+    captured = {}
+
+    def fake_complete(ticket, initial_cookies=None):
+        captured["ticket"] = ticket
+        captured["cookies"] = dict(initial_cookies or {})
+        return "__puus=abc", "测试用户", "888"
+
+    monkeypatch.setattr(quark, "_complete_cookie", fake_complete)
 
     started = quark.qr_start()
     assert started["token"] == "qrcode-token-123"
+    assert started["expires_in"] == 300
     assert started["login_url"].startswith("https://su.quark.cn/")
-    polled = quark.qr_poll("qrcode-token-123")
-    assert polled["state"] == "confirmed"
-    assert polled["account"] == "测试用户"
-    assert polled["cookie"] == "__puus=abc"
+
+    scanned = quark.qr_poll("qrcode-token-123")
+    assert scanned["state"] == "waiting"
+    assert "确认" in scanned["message"]
+
+    confirmed = quark.qr_poll("qrcode-token-123")
+    assert confirmed["state"] == "confirmed"
+    assert confirmed["cookie"] == "__puus=abc"
+    assert len(poll_requests) == 2
+    assert poll_requests[0]["request_id"] == start_request_id["value"]
+    assert poll_requests[1]["request_id"] == start_request_id["value"]
+    assert "_UP_SESSION=first" in poll_requests[0]["cookie"]
+    assert "_UP_SESSION=second" in poll_requests[1]["cookie"]
+    assert captured["ticket"] == "ticket-1"
+    assert captured["cookies"].get("_UP_SESSION") == "second"
