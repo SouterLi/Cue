@@ -69,7 +69,10 @@ def test_browser_page_contains_real_application_shell(tmp_path):
     assert "想看电影？Cue 一下就好" in html
     assert "/static/app.js" in html
     assert "/static/qrcode.min.js" in html
-    assert c.get("/static/app.js").status_code == 200
+    assert 'id="app-version"' in html
+    app_js = c.get("/static/app.js")
+    assert app_js.status_code == 200
+    assert "versionChip" in app_js.text
     assert c.get("/static/qrcode.min.js").status_code == 200
     poster = c.get("/static/posters/dune2.jpg")
     assert poster.status_code == 200

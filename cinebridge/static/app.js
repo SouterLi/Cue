@@ -17,6 +17,7 @@
   const dialogEl = $("#dialog");
   const dialogContent = $("#dialog-content");
   const modePill = $("#mode-pill");
+  const versionChip = $("#app-version");
   const modeDot = $("#mode-dot");
   const modeLabel = $("#mode-label");
   const tasksPill = $("#tasks-pill");
@@ -1523,6 +1524,10 @@
   function renderTopbarAndDock() {
     const d = state.data;
     if (!d) return;
+    if (versionChip) {
+      versionChip.textContent = d.version ? `v${d.version}` : "";
+      versionChip.title = d.version ? `当前运行版本 ${d.version}` : "当前运行版本";
+    }
 
     const isHome = state.view === "home";
     document.body.classList.toggle("view-home", isHome);
