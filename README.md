@@ -108,6 +108,28 @@ docker save cue-quark:latest -o cue-quark.tar
 把 `cue-quark.tar` 上传到极空间，在 Docker → 镜像里导入，然后使用 [`docker-compose.prebuilt.yml`](./docker-compose.prebuilt.yml)。  
 也可以在有 Docker 的机器上直接运行 [`compose.yaml`](./compose.yaml) 本地构建；PanSou 容器需要能被 Cue 访问（默认通过 `http://pansou:8888`）。
 
+### 方案 C：GitHub Actions 自动构建镜像（长期更新推荐）
+
+仓库内的 [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml) 会在 push 到 `main` 时自动构建并推送镜像：
+
+```text
+ghcr.io/<你的 GitHub 用户名>/cue-quark:latest
+```
+
+使用方式：
+
+1. 把本仓库推送到你自己的 GitHub 仓库（fork 或新建都可以），并允许 Actions 运行。
+2. 等 Actions 构建完成；极空间 Compose 里把 `image` 改成上面的 GHCR 地址。
+3. 之后更新只需 push 代码 → 等构建完成 → 在极空间 Compose 项目里拉取镜像/重新部署。
+4. 首次构建的 GHCR package 默认可能是私有，需要在 GitHub Packages 设置里改成 public，或在极空间 Docker 中登录 GHCR。
+5. 国内直接拉 GHCR 可能较慢；更稳的方式是阿里云容器镜像服务 ACR（需要另行配置仓库与凭据）。
+
+## 后续更新
+
+- **方案 A（源码挂载）**：修改本地代码后，必须把新的 `cinebridge` 目录覆盖到极空间对应目录，然后重启 `cue-quark` 容器；Python 进程不会自动热加载已改代码。
+- **方案 B（本地镜像）**：重新构建并导入镜像，或直接使用方案 C 的自动构建。
+- **方案 C（自动镜像）**：push 代码，等 GitHub Actions 完成，极空间拉取新镜像并重启即可，不需要再拷贝源码。
+
 ### 极影视播放
 
 极空间 ZOS 已支持「夸克网盘挂载」：

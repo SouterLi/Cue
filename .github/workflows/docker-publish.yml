@@ -22,10 +22,11 @@ jobs:
           else
             VER="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
           fi
+          OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           {
             echo "tags<<EOF"
-            echo "ghcr.io/mukicheung/cue:latest"
-            echo "ghcr.io/mukicheung/cue:${VER}"
+            echo "ghcr.io/${OWNER}/cue-quark:latest"
+            echo "ghcr.io/${OWNER}/cue-quark:${VER}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v3

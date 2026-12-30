@@ -24,6 +24,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose up -d --build --wait --wait-timeout 180
       - run: curl --fail http://127.0.0.1:8766/healthz
-      - run: docker compose exec -T cinebridge cinebridge status --json
+      - run: docker compose exec -T cue cinebridge status --json
       - if: always()
         run: docker compose down
