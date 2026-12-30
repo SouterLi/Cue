@@ -1388,11 +1388,11 @@ dialog::backdrop {
 .qr-frame {
   position: relative;
   overflow: hidden;
-  width: 152px;
-  height: 152px;
-  border-radius: 14px;
+  width: 292px;
+  height: 292px;
+  border-radius: 18px;
   background: #ffffff;
-  padding: 10px;
+  padding: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1449,8 +1449,8 @@ dialog::backdrop {
 }
 
 .qr-img {
-  width: 132px;
-  height: 132px;
+  width: 264px;
+  height: 264px;
   display: block;
 }
 

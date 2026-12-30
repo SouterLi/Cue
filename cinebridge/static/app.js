@@ -2921,7 +2921,7 @@
   function makeQrDataUrl(text) {
     if (typeof window.qrcode !== "function") return "";
     try {
-      const qr = window.qrcode(0, "M");
+      const qr = window.qrcode(0, "L");
       qr.addData(String(text || ""));
       qr.make();
       return qr.createDataURL(7, 2);
