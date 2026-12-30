@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 from cinebridge.pansou import PansouSource
 
@@ -39,6 +40,47 @@ def test_pansou_merged_quark_results():
     assert item["resolution"] == 2160
     assert item["title"]
     assert source.resolve_target(item)["share_url"] == item["share_url"]
+
+
+def test_pansou_unwraps_data_envelope():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "message": "success",
+                "data": {
+                    "total": 1,
+                    "merged_by_type": {
+                        "quark": [
+                            {
+                                "url": "https://pan.quark.cn/s/envelope123",
+                                "password": "",
+                                "note": "蜘蛛侠：英雄远征 4K",
+                                "source": "plugin:test",
+                            }
+                        ]
+                    },
+                },
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    source = PansouSource({"url": "http://pansou:8888"}, http=client)
+    items = source.search("蜘蛛侠")
+    assert len(items) == 1
+    assert items[0]["share_url"] == "https://pan.quark.cn/s/envelope123"
+    assert items[0]["provider"] == "quark"
+
+
+def test_pansou_error_envelope():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"code": 500, "message": "upstream failed"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    source = PansouSource({"url": "http://pansou:8888"}, http=client)
+    with pytest.raises(ValueError, match="PanSou 搜索失败"):
+        source.search("蜘蛛侠")
 
 
 def test_pansou_falls_back_to_results_links():

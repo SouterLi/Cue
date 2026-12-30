@@ -1,3 +1,9 @@
+# v2.1.8 — 修复 PanSou 返回包解析
+
+- 当前 PanSou 服务返回的是 `{"code":0,"message":"success","data":{"total":...,"merged_by_type":{"quark":[...]}}}` 包络，`merged_by_type` 在 `data` 里。
+- 之前 Cue 只在顶层找 `merged_by_type`，导致 PanSou 明明返回了几百条夸克结果，Cue 却显示 0 条且没有报错。现在兼容顶层和 `data` 包络两种格式。
+- PanSou 返回非 0 的 `code` 时会显示明确错误，不再静默显示 0 条。
+
 # v2.1.7 — 修复 Quark TLS 握手失败
 
 - 夸克客户端之前复用了通用 `_TLS_CTX`（ECDH 固定为 X25519，用于规避 Cloudflare 问题）。`pan.quark.cn` 会以 `TLSV1_ALERT_INTERNAL_ERROR` 拒绝该握手，表现为 `account_info_st` 的 `ConnectError`。

@@ -62,21 +62,32 @@ class PansouSource:
             raise
         if not isinstance(data, dict):
             raise ValueError("PanSou 返回格式异常")
+        code = data.get("code")
+        if code not in (None, 0, "0", 200, "200"):
+            message = str(data.get("message") or data.get("error") or "").strip()
+            raise ValueError(f"PanSou 搜索失败：{message or code}")
         return data
 
     @staticmethod
-    def _merged_items(data: dict) -> list[dict]:
-        merged = data.get("merged_by_type")
+    def _payload(data: dict) -> dict:
+        nested = data.get("data")
+        if isinstance(nested, dict):
+            return nested
+        return data
+
+    @classmethod
+    def _merged_items(cls, data: dict) -> list[dict]:
+        merged = cls._payload(data).get("merged_by_type")
         if isinstance(merged, dict):
             items = merged.get("quark")
             if isinstance(items, list):
                 return [item for item in items if isinstance(item, dict)]
         return []
 
-    @staticmethod
-    def _result_items(data: dict) -> list[dict]:
+    @classmethod
+    def _result_items(cls, data: dict) -> list[dict]:
         out: list[dict] = []
-        for row in data.get("results") or []:
+        for row in cls._payload(data).get("results") or []:
             if not isinstance(row, dict):
                 continue
             for link in row.get("links") or []:
