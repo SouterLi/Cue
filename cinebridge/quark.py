@@ -28,6 +28,10 @@ class QuarkAuthError(ValueError):
     """Raised when the saved Quark cookie is missing, expired, or redirected to login."""
 
 
+class QuarkCapacityError(ValueError):
+    """Raised when Quark rejects a request because cloud storage capacity is exhausted."""
+
+
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/112.0.5615.165 "
@@ -572,8 +576,8 @@ class QuarkDirect:
             message = _api_error(obj)
             code = obj.get("code")
             if code in (32003, 32004):
-                message = "夸克网盘空间不足，请清理空间或扩容"
-            elif code == 41007:
+                raise QuarkCapacityError(f"{action}失败：夸克网盘空间不足，请清理空间或扩容")
+            if code == 41007:
                 message = "夸克分享链接已失效"
             elif code == 41008:
                 message = "夸克分享令牌已失效，请重新搜索"

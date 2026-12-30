@@ -51,6 +51,32 @@ def test_submit_then_verify_files_before_completion(tmp_path):
     assert remote.submissions == 1
 
 
+def test_capacity_error_while_polling_marks_task_failed_for_manual_retry(tmp_path):
+    from cinebridge.quark import QuarkCapacityError
+
+    remote = Remote()
+    s, e, t = setup(tmp_path, remote)
+    e.tick()
+    assert s.task(t["id"])["status"] in ("submitted", "downloading")
+
+    def quota(*args):
+        raise QuarkCapacityError("查询夸克转存进度失败：夸克网盘空间不足，请清理空间或扩容")
+
+    remote.status_task = quota
+    e.tick()
+    failed = s.task(t["id"])
+    assert failed["status"] == "failed"
+    assert "夸克网盘空间不足" in failed["message"]
+    assert remote.submissions == 1
+
+    # 清理空间后手动重试：重新排队并再次提交
+    s.update_task(t["id"], status="queued", progress=0, message="已安排重新提交")
+    del remote.status_task
+    e.tick()
+    assert remote.submissions == 2
+    assert s.task(t["id"])["status"] in ("submitted", "downloading")
+
+
 def test_ambiguous_submission_never_automatically_resubmits(tmp_path):
     remote = Remote()
 

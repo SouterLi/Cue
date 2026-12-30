@@ -20,7 +20,7 @@ from .connectors import (
 )
 from .core import is_safe_user_error, normalize_magnet
 from .pansou import PansouSource
-from .quark import QuarkAuthError, QuarkDirect, with_passcode
+from .quark import QuarkAuthError, QuarkCapacityError, QuarkDirect, with_passcode
 
 DRIVE_KINDS = ("quark",)
 DEFAULT_PUBLIC_GATEWAY = "https://cue-api.nyork.cn"
@@ -358,7 +358,11 @@ class Engine:
                         if is_safe_user_error(exc)
                         else "暂时无法核对远端状态，将在下一轮重试"
                     )
-                    self._safe_update_polled_task(task["id"], message=msg)
+                    if isinstance(exc, QuarkCapacityError) and task["status"] != "needs_review":
+                        # 空间不足需要用户清理后手动重试，停在失败态而不是继续轮询
+                        self._safe_update_polled_task(task["id"], status="failed", message=msg)
+                    else:
+                        self._safe_update_polled_task(task["id"], message=msg)
         finally:
             for rem_pair in remotes_cache.values():
                 rem_obj = rem_pair[0]

@@ -119,6 +119,18 @@ def test_quark_direct_submit_share_and_poll_status():
     assert body["stoken"] == "stoken1"
 
 
+def test_quark_capacity_error_raises_dedicated_exception():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": 200, "code": 32003, "success": False, "message": "capacity limit"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), headers={"Cookie": "__puus=abc"})
+    direct = QuarkDirect({"cookie": "__puus=abc"}, http=client)
+    with pytest.raises(quark.QuarkCapacityError) as exc_info:
+        direct._request_json("GET", "https://drive-pc.quark.cn/1/clouddrive/task", action="查询夸克转存进度")
+    assert isinstance(exc_info.value, ValueError)
+    assert "夸克网盘空间不足，请清理空间或扩容" in str(exc_info.value)
+
+
 def test_complete_cookie_uses_initial_cookies_and_file_sort(monkeypatch):
     seen_initial = []
 
