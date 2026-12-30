@@ -1,3 +1,10 @@
+# v2.1.6 — 修复换取登录态超时
+
+- `pan.quark.cn/list` 会 302 到 `h5.sm.cn`，在容器里会导致换取登录态超时。已移除该请求，按当前夸克流程只使用 `account/info?st=...&lw=scan` + `drive-pc.quark.cn/1/clouddrive/file/sort`。
+- Cookie 绑定的登录态刷新也改为只走 `file/sort`。
+- 账号信息直接从 service ticket 响应解析，减少一次请求；解析失败时才回退校验。
+- 日志会显示换取登录态每一步的失败类型、主机和 DNS 分类（不会记录 Cookie/ticket 值）。
+
 # v2.1.5 — 修复扫码确认后仍返回 Token Not Found
 
 - 保存 `getTokenForQrcodeLogin` 返回的 `_UP_*` 会话 Cookie，轮询时带回；之前每次轮询都新建会话，导致手机确认后夸克返回 `50004002 Token Not Found`。

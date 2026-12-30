@@ -119,21 +119,27 @@ def test_quark_direct_submit_share_and_poll_status():
     assert body["stoken"] == "stoken1"
 
 
-def test_complete_cookie_merges_domains_and_member_cookie(monkeypatch):
+def test_complete_cookie_uses_initial_cookies_and_file_sort(monkeypatch):
     seen_initial = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/account/info" and "st" in request.url.params:
             seen_initial.append(request.headers.get("cookie", ""))
-            return httpx.Response(200, json={"success": True}, headers={"Set-Cookie": "__pus=abc; Path=/"})
-        if path == "/list":
-            return httpx.Response(200, text="ok")
-        if path == "/1/clouddrive/file/sort":
-            return httpx.Response(200, json=_ok({"list": []}))
-        if path == "/1/clouddrive/member":
             return httpx.Response(
-                200, json=_ok({}), headers={"Set-Cookie": "__puus=xyz; Path=/"}
+                200,
+                json={
+                    "success": True,
+                    "code": "OK",
+                    "data": {"nickname": "测试用户", "user_id": "888"},
+                },
+                headers={"Set-Cookie": "__pus=abc; Path=/"},
+            )
+        if path == "/1/clouddrive/file/sort":
+            return httpx.Response(
+                200,
+                json=_ok({"list": []}),
+                headers={"Set-Cookie": "__puus=xyz; Path=/"},
             )
         if path == "/account/info":
             if "__puus=xyz" in request.headers.get("cookie", ""):

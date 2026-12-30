@@ -260,87 +260,15 @@ def qr_start() -> dict:
     }
 
 
-def _complete_cookie(
-    service_ticket: str, initial_cookies: dict[str, str] | None = None
-) -> tuple[str, str, str]:
-    cookies: dict[str, str] = dict(initial_cookies or {})
-    try:
-        def fetch(url: str, params: dict | None = None) -> httpx.Response:
-            with _http_client(host_hint="pan.quark.cn") as http:
-                if cookies:
-                    http.headers["Cookie"] = _cookie_header_from_map(cookies)
-                response = http.get(url, params=params)
-                _merge_client_cookies(cookies, http)
-                return response
-
-        fetch(
-            "https://pan.quark.cn/account/info",
-            {"st": service_ticket, "lw": "scan"},
-        )
-        steps: list[tuple[str, dict | None]] = [
-            ("https://pan.quark.cn/list", None),
-            (
-                f"{BASE_PC}/1/clouddrive/file/sort",
-                {
-                    "pr": "ucpro",
-                    "fr": "pc",
-                    "uc_param_str": "",
-                    "pdir_fid": "0",
-                    "_page": "1",
-                    "_size": "50",
-                    "_fetch_total": "1",
-                    "_fetch_sub_dirs": "0",
-                    "_sort": "file_type:asc,updated_at:desc",
-                },
-            ),
-            (
-                f"{BASE_DRIVE}/1/clouddrive/member",
-                {
-                    "pr": "ucpro",
-                    "fr": "pc",
-                    "uc_param_str": "",
-                    "fetch_subscribe": "true",
-                },
-            ),
-        ]
-        for url, params in steps:
-            if "__puus" in cookies:
-                break
-            fetch(url, params)
-        if not cookies:
-            raise QuarkAuthError("夸克登录确认未返回 Cookie，请重试")
-        cookie = _cookie_header_from_map(cookies)
-        if "__puus" not in cookies:
-            logger.warning(
-                "Quark QR login completed but __puus is missing; cookie keys=%s",
-                sorted(cookies.keys()),
-            )
-        try:
-            with _http_client(cookie, host_hint="pan.quark.cn") as verify_http:
-                info = _account_info_with_client(verify_http)
-        except QuarkAuthError:
-            logger.warning(
-                "Quark QR cookie verification failed; cookie keys=%s",
-                sorted(cookies.keys()),
-            )
-            raise
-        return cookie, info["account"], info["uid"]
-    except QuarkAuthError:
-        raise
-    except httpx.HTTPError:
-        raise ValueError("夸克登录确认超时，请刷新二维码重试") from None
-
-
-def _account_info_with_client(http: httpx.Client) -> dict:
-    resp = http.get("https://pan.quark.cn/account/info", params={"fr": "pc", "platform": "pc"})
-    obj = _json_or_error(resp, "读取夸克账号状态")
+def _parse_account_info(obj: dict, context: str = "读取夸克账号状态") -> dict:
     data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
     code = str(obj.get("code") or "").upper()
     success = bool(obj.get("success")) or code in ("OK", "0", "")
     nickname = str(data.get("nickname") or data.get("username") or "").strip()
     if not success or not nickname:
         logger.warning(
-            "Quark account info rejected: success=%s code=%s nickname_present=%s message=%s",
+            "Quark account info rejected (%s): success=%s code=%s nickname_present=%s message=%s",
+            context,
             success,
             code,
             bool(nickname),
@@ -351,6 +279,112 @@ def _account_info_with_client(http: httpx.Client) -> dict:
         "account": nickname,
         "uid": str(data.get("user_id") or data.get("uid") or ""),
     }
+
+
+def _complete_cookie(
+    service_ticket: str, initial_cookies: dict[str, str] | None = None
+) -> tuple[str, str, str]:
+    cookies: dict[str, str] = dict(initial_cookies or {})
+    logger.warning(
+        "Quark login exchange starting; cookie keys=%s dns_pan=%s dns_drive=%s",
+        sorted(cookies.keys()),
+        _classify_resolved_ip("pan.quark.cn"),
+        _classify_resolved_ip("drive-pc.quark.cn"),
+    )
+    try:
+        def fetch(step: str, url: str, params: dict | None = None) -> httpx.Response:
+            try:
+                with _http_client(host_hint="pan.quark.cn") as http:
+                    if cookies:
+                        http.headers["Cookie"] = _cookie_header_from_map(cookies)
+                    response = http.get(url, params=params)
+                    _merge_client_cookies(cookies, http)
+                    return response
+            except httpx.HTTPError as exc:
+                host = ""
+                try:
+                    host = exc.request.url.host
+                except Exception:
+                    pass
+                logger.warning(
+                    "Quark login exchange HTTP failure: step=%s type=%s host=%s",
+                    step,
+                    type(exc).__name__,
+                    host,
+                )
+                raise
+
+        account_info = None
+        ticket_response = fetch(
+            "account_info_st",
+            "https://pan.quark.cn/account/info",
+            {"st": service_ticket, "lw": "scan"},
+        )
+        try:
+            account_info = _parse_account_info(
+                _json_or_error(ticket_response, "换取夸克登录态"),
+                "换取夸克登录态",
+            )
+        except (QuarkAuthError, ValueError) as exc:
+            logger.warning("Quark login exchange account parse failed: %s", exc)
+
+        fetch(
+            "file_sort",
+            f"{BASE_PC}/1/clouddrive/file/sort",
+            {
+                "pr": "ucpro",
+                "fr": "pc",
+                "uc_param_str": "",
+                "pdir_fid": "0",
+                "_page": "1",
+                "_size": "1",
+                "_fetch_total": "1",
+                "_fetch_sub_dirs": "0",
+                "_sort": "file_type:asc,updated_at:desc",
+            },
+        )
+        if not cookies:
+            raise QuarkAuthError("夸克登录确认未返回 Cookie，请重试")
+        cookie = _cookie_header_from_map(cookies)
+        if "__puus" not in cookies:
+            logger.warning(
+                "Quark QR login completed but __puus is missing; cookie keys=%s",
+                sorted(cookies.keys()),
+            )
+        if account_info is None:
+            try:
+                with _http_client(cookie, host_hint="pan.quark.cn") as verify_http:
+                    account_info = _account_info_with_client(verify_http)
+            except QuarkAuthError:
+                logger.warning(
+                    "Quark QR cookie verification failed; cookie keys=%s",
+                    sorted(cookies.keys()),
+                )
+                raise
+            except httpx.HTTPError as exc:
+                host = ""
+                try:
+                    host = exc.request.url.host
+                except Exception:
+                    pass
+                logger.warning(
+                    "Quark login exchange HTTP failure: step=verify_account_info type=%s host=%s",
+                    type(exc).__name__,
+                    host,
+                )
+                raise
+        logger.warning("Quark login exchange succeeded; cookie keys=%s", sorted(cookies.keys()))
+        return cookie, account_info["account"], account_info["uid"]
+    except QuarkAuthError:
+        raise
+    except httpx.HTTPError:
+        raise ValueError("夸克登录确认超时，请刷新二维码重试") from None
+
+
+def _account_info_with_client(http: httpx.Client) -> dict:
+    resp = http.get("https://pan.quark.cn/account/info", params={"fr": "pc", "platform": "pc"})
+    obj = _json_or_error(resp, "读取夸克账号状态")
+    return _parse_account_info(obj, "读取夸克账号状态")
 
 
 def qr_poll(token: str) -> dict:
@@ -544,7 +578,6 @@ class QuarkDirect:
     def _refresh_cookie(self) -> None:
         """Follow Quark's normal web bootstrap once to obtain/refresh __puus."""
         try:
-            self.http.get("https://pan.quark.cn/list")
             self.http.get(
                 f"{BASE_PC}/1/clouddrive/file/sort",
                 params={
@@ -553,19 +586,10 @@ class QuarkDirect:
                     "uc_param_str": "",
                     "pdir_fid": "0",
                     "_page": "1",
-                    "_size": "50",
+                    "_size": "1",
                     "_fetch_total": "1",
                     "_fetch_sub_dirs": "0",
                     "_sort": "file_type:asc,updated_at:desc",
-                },
-            )
-            self.http.get(
-                f"{BASE_DRIVE}/1/clouddrive/member",
-                params={
-                    "pr": "ucpro",
-                    "fr": "pc",
-                    "uc_param_str": "",
-                    "fetch_subscribe": "true",
                 },
             )
         except httpx.HTTPError:
