@@ -2698,6 +2698,7 @@
 
   const FILM_STATES = {
     failed: { label: "转存失败", tone: "danger", rank: 0, chip: "failed" },
+    notfound: { label: "未找到资源", tone: "danger", rank: 1, chip: "failed" },
     review: { label: "待核对", tone: "warn", rank: 1, chip: "failed" },
     transferring: { label: "正在入库", tone: "blue", rank: 2, chip: "transferring" },
     searching: { label: "找资源中", tone: "blue", rank: 3, chip: "searching" },
@@ -2725,6 +2726,7 @@
       }
     }
     if (wl) {
+      if (wl.status === "not_found") return "notfound";
       if (wl.status === "ready_magnet" && wl.best_magnet) return "found";
       if (wl.status === "waiting" && subEnabled) return "searching";
       if (wl.status === "queued") return "transferring";
@@ -2822,6 +2824,9 @@
     if (st === "failed") {
       return `<span class="task-err-text">${esc(task?.message || "提交失败，请检查夸克登录态或空间余量")}</span>`;
     }
+    if (st === "notfound") {
+      return `<span class="task-err-text">未找到可用片源，可重搜或重新开启追更</span>`;
+    }
     if (st === "review") {
       return `<span class="task-warn-text">${esc(task?.message || "提交超时待核对")}</span>`;
     }
@@ -2864,11 +2869,18 @@
     const widAttr = wl ? ` data-wid="${esc(wl.id)}"` : "";
     if (st === "failed") {
       parts.push(
+        `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}"${widAttr}>重搜</button>`,
         `<button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(task.id)}">重试</button>`,
         `<button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(task.id)}">移除</button>`
       );
+    } else if (st === "notfound") {
+      parts.push(
+        `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}"${widAttr}>重搜</button>`,
+        `<button type="button" class="text-link muted" data-action="watch-item" data-wid="${esc(wl.id)}">重新追更</button>`
+      );
     } else if (st === "review") {
       parts.push(
+        `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}"${widAttr}>重搜</button>`,
         `<button type="button" class="ghost btn-sm" data-action="task-retry-confirm" data-tid="${esc(task.id)}">确认重试</button>`,
         `<button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(task.id)}">移除</button>`
       );
@@ -3884,11 +3896,22 @@ volumes:
     openSearchDrawer(false);
 
     try {
-      const res = await api(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+      const widParam = state.searchWlId ? `&watchlist_id=${encodeURIComponent(state.searchWlId)}` : "";
+      const res = await api(`/api/search?q=${encodeURIComponent(q)}${widParam}`, { signal: controller.signal });
       if (seq !== state.searchSeq) return;
       state.searchAbort = null;
       state.searching = false;
       state.searchResults = res;
+      if (state.searchWlId) {
+        // 手动搜索会把命中/未命中回写到想看条目，刷新列表状态（如闭环为未找到资源）
+        try {
+          await loadState({ silent: true });
+          if (seq !== state.searchSeq) return;
+          refreshLiveSurfaces();
+        } catch (_) {
+          /* 状态刷新失败不影响搜索结果展示 */
+        }
+      }
       for (const it of res?.items || []) {
         if (it?.magnet && String(it.magnet).startsWith("magnet:?")) {
           if (it.id) setCachedMagnet(it.id, it.magnet);

@@ -241,3 +241,23 @@ def test_task_create_links_watchlist_by_id(tmp_path):
         "/api/tasks", json={"resource_id": items[0]["id"], "downloader_id": conn["id"], "watchlist_id": "wl-none"}
     )
     assert bad.status_code == 400
+
+
+def test_manual_search_miss_closes_watchlist_item(tmp_path):
+    c, token = app(tmp_path)
+    c.headers["Authorization"] = "Bearer " + token
+    c.app.state.engine.search = lambda q, provider=None: {"items": [], "errors": []}
+    s = c.app.state.store
+    sub = s.save_subscription({"name": "Mine", "user_id": "example", "statuses": ["wish"], "auto_download": False})
+    with s.write_db() as db:
+        db.execute(
+            "INSERT INTO watchlist(id,subscription_id,subject_id,title,year,status,last_search) "
+            "VALUES ('wl-1',?, 'subject-1', '不存在的片', 2024, 'waiting', 0)",
+            (sub["id"],),
+        )
+    res = c.get("/api/search", params={"q": "不存在的片", "watchlist_id": "wl-1"})
+    assert res.status_code == 200
+    assert s.watchlist_item("wl-1")["status"] == "not_found"
+    w = c.post("/api/watchlist/wl-1/watch").json()
+    assert w["status"] == "waiting"
+    assert w["miss_count"] == 0

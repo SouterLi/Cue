@@ -100,3 +100,44 @@ def test_quark_task_links_to_watchlist_by_id(tmp_path):
 
     with pytest.raises(ValueError, match="想看条目不存在"):
         s.enqueue_quark("别的", "https://pan.quark.cn/s/zzzz", c["id"], "/Movies", watchlist_id="wl-missing")
+
+
+def test_quark_folder_reuses_title_without_share_hash(tmp_path):
+    Store, _, _ = core()
+    s = Store(tmp_path)
+    c = s.save_connection(
+        {"name": "夸克", "kind": "quark", "config": {"cookie": "__puus=test", "root": "/Movies"}}
+    )
+    first = s.enqueue_quark("某部剧 全集 4K", "https://pan.quark.cn/s/aaaa", c["id"], "/Movies")
+    second = s.enqueue_quark("某部剧 全集 4K", "https://pan.quark.cn/s/bbbb", c["id"], "/Movies")
+    assert first["folder"].startswith("/Movies/某部剧")
+    assert " [" not in first["folder"]
+    assert second["folder"] == first["folder"]
+    assert first["id"] != second["id"]
+
+
+def test_record_watch_search_closes_after_three_misses(tmp_path):
+    Store, _, _ = core()
+    s = Store(tmp_path)
+    sub = s.save_subscription({"name": "Mine", "user_id": "example", "statuses": ["wish"], "auto_download": False})
+    with s.write_db() as db:
+        db.execute(
+            "INSERT INTO watchlist(id,subscription_id,subject_id,title,year,status,last_search) "
+            "VALUES ('wl-1',?, 'subject-1', '某部剧', 2024, 'waiting', 0)",
+            (sub["id"],),
+        )
+    assert s.record_watch_search("wl-1", False)["status"] == "waiting"
+    assert s.record_watch_search("wl-1", False)["miss_count"] == 2
+    closed = s.record_watch_search("wl-1", False)
+    assert closed["status"] == "not_found"
+    assert closed["miss_count"] == 3
+
+    # 再次找到片源后恢复 waiting 并清零计数
+    reopened = s.record_watch_search("wl-1", True)
+    assert reopened["status"] == "waiting"
+    assert reopened["miss_count"] == 0
+
+    # 手动搜索未命中立即闭环
+    assert s.record_watch_search("wl-1", False, immediate_miss=True)["status"] == "not_found"
+    assert s.watch_item("wl-1")["status"] == "waiting"
+    assert s.watchlist_item("wl-1")["miss_count"] == 0

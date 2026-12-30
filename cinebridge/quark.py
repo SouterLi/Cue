@@ -45,6 +45,11 @@ QR_BIZ = "S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0"
 MEDIA_EXTS = {
     ".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".iso", ".wmv", ".flv", ".webm", ".rmvb"
 }
+# 转存结果除了视频文件，也接受 zip 压缩包（夸克分享常把整季打包成 zip）
+ARCHIVE_EXTS = {".zip"}
+ACCEPTED_EXTS = MEDIA_EXTS | ARCHIVE_EXTS
+# 旧版本目录名带 " [8位hash]" 后缀，用于复用已有目录避免重复创建
+_LEGACY_FOLDER_RE = re.compile(r"^(?P<base>.+?) \[[0-9a-f]{8}\]$")
 _AUTH_CODES = {401, 31001, 11001, 10001}
 logger = logging.getLogger("uvicorn.error")
 _last_qr_wait_log = 0.0
@@ -743,9 +748,35 @@ class QuarkDirect:
                 return fid
         if not create:
             raise ValueError(f"夸克网盘中找不到目录 {norm}")
+        legacy_fid = self._find_legacy_dir(norm)
+        if legacy_fid:
+            self._fid_cache[norm] = legacy_fid
+            return legacy_fid
         fid = self._mkdir(norm)
         self._fid_cache[norm] = fid
         return fid
+
+    def _find_legacy_dir(self, norm: str) -> str:
+        """查找旧版本创建的 "<片名> [hash]" 同名目录并复用，避免重复建目录。"""
+        parent = posixpath.dirname(norm) or "/"
+        base = posixpath.basename(norm)
+        if not base:
+            return ""
+        try:
+            parent_fid = self._resolve_fid(parent, create=False)
+        except ValueError:
+            return ""
+        for item in self._list_dir(parent_fid):
+            mapped = self._map_item(item)
+            if not mapped["is_dir"] or not mapped["fid"]:
+                continue
+            name = mapped["name"]
+            if name == base:
+                return mapped["fid"]
+            legacy = _LEGACY_FOLDER_RE.match(name)
+            if legacy and legacy.group("base") == base:
+                return mapped["fid"]
+        return ""
 
     def prepare(self, folder: str) -> str:
         return self._resolve_fid(normalize_cloud_path(folder, default="/"), create=True)
@@ -779,7 +810,7 @@ class QuarkDirect:
     def ls_dirs(self, path: str = "/") -> list[dict]:
         return [item for item in self.ls(path, only_dirs=True) if item["is_dir"]]
 
-    def _walk_media(self, fid: str, rel_prefix: str, depth: int, out: list[str]) -> None:
+    def _walk_files(self, fid: str, rel_prefix: str, depth: int, out: list[tuple[str, int]]) -> None:
         if depth > 5:
             return
         for item in self._list_dir(fid):
@@ -788,18 +819,31 @@ class QuarkDirect:
                 continue
             full = f"{rel_prefix}/{mapped['name']}" if rel_prefix else mapped["name"]
             if mapped["is_dir"]:
-                self._walk_media(mapped["fid"], full, depth + 1, out)
+                self._walk_files(mapped["fid"], full, depth + 1, out)
             else:
-                ext = posixpath.splitext(mapped["name"])[1].lower()
-                if ext in MEDIA_EXTS and mapped["size"] > 0:
-                    out.append(full)
+                out.append((full, mapped["size"]))
 
-    def media_files(self, folder: str) -> list[str]:
+    def _scan_folder(self, folder: str) -> tuple[list[str], list[str]]:
         norm = normalize_cloud_path(folder, default="/")
         fid = self._resolve_fid(norm, create=False)
-        found: list[str] = []
-        self._walk_media(fid, norm.rstrip("/"), 0, found)
-        return found
+        all_files: list[tuple[str, int]] = []
+        self._walk_files(fid, norm.rstrip("/"), 0, all_files)
+        accepted: list[str] = []
+        rejected: list[str] = []
+        for full, size in all_files:
+            if size <= 0:
+                continue
+            ext = posixpath.splitext(full)[1].lower()
+            (accepted if ext in ACCEPTED_EXTS else rejected).append(full)
+        return accepted, rejected
+
+    def scan_files(self, folder: str) -> dict:
+        """返回目录里的可接受文件（视频/zip）和其他文件（如 jpg、字幕）。"""
+        accepted, rejected = self._scan_folder(folder)
+        return {"media": accepted, "other": rejected}
+
+    def media_files(self, folder: str) -> list[str]:
+        return self._scan_folder(folder)[0]
 
     # ---------- share transfer ----------
 

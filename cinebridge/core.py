@@ -338,7 +338,8 @@ class Store:
                 CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS watchlist(id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL,
                   subject_id TEXT NOT NULL, title TEXT NOT NULL, year INTEGER, status TEXT NOT NULL,
-                  task_id TEXT, last_search REAL NOT NULL DEFAULT 0, UNIQUE(subscription_id,subject_id));
+                  task_id TEXT, last_search REAL NOT NULL DEFAULT 0,
+                  miss_count INTEGER NOT NULL DEFAULT 0, UNIQUE(subscription_id,subject_id));
                 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,
                   created REAL NOT NULL, message TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -365,6 +366,8 @@ class Store:
                     db.execute("ALTER TABLE watchlist ADD COLUMN best_name TEXT NOT NULL DEFAULT ''")
                 if "best_resolution" not in columns:
                     db.execute("ALTER TABLE watchlist ADD COLUMN best_resolution INTEGER NOT NULL DEFAULT 0")
+                if "miss_count" not in columns:
+                    db.execute("ALTER TABLE watchlist ADD COLUMN miss_count INTEGER NOT NULL DEFAULT 0")
         except PermissionError as exc:
             raise PermissionError(perm_msg) from exc
         except sqlite3.OperationalError as exc:
@@ -574,7 +577,8 @@ class Store:
         norm_root = normalize_cloud_path(root, default="/")
         h = hashlib.sha1(("quark\n" + canonical).encode()).hexdigest()
         clean_name = clean_folder_title(title)
-        folder = norm_root.rstrip("/") + "/" + safe_folder(clean_name) + " [" + h[:8] + "]"
+        # 目录按片名命名，同一部片的不同分享复用同一个目录，避免夸克网盘出现多个同名目录
+        folder = norm_root.rstrip("/") + "/" + safe_folder(clean_name)
         now = time.time()
         with self.write_db() as db:
             if watchlist_id and not db.execute("SELECT 1 FROM watchlist WHERE id=?", (watchlist_id,)).fetchone():
@@ -600,8 +604,14 @@ class Store:
                     (tid, title[:200], h, downloader_id, folder, canonical, watchlist_id, now, now),
                 )
             if watchlist_id:
+                # 同一想看条目换了新片源后，旧的失败任务不再保留在列表里
                 db.execute(
-                    "UPDATE watchlist SET status='queued', task_id=?, last_search=? WHERE id=?",
+                    "UPDATE tasks SET status='cancelled', message='已被新的片源替换', updated=? "
+                    "WHERE watchlist_id=? AND id!=? AND status='failed'",
+                    (now, watchlist_id, tid),
+                )
+                db.execute(
+                    "UPDATE watchlist SET status='queued', task_id=?, last_search=?, miss_count=0 WHERE id=?",
                     (tid, now, watchlist_id),
                 )
             saved = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
@@ -972,12 +982,40 @@ class Store:
             row = db.execute("SELECT * FROM watchlist WHERE id=?", (wid,)).fetchone()
             return dict(row) if row else None
 
+    WATCH_MISS_LIMIT = 3
+
+    def record_watch_search(self, wid, candidate_found, immediate_miss=False):
+        """记录一次找片结果：找到片源清零未命中计数；连续未命中闭环为 not_found。"""
+        with self.write_db() as db:
+            row = db.execute("SELECT status, miss_count FROM watchlist WHERE id=?", (wid,)).fetchone()
+            if not row:
+                return None
+            status = row["status"]
+            now = time.time()
+            if candidate_found:
+                if status == "not_found":
+                    db.execute(
+                        "UPDATE watchlist SET status='waiting', miss_count=0, last_search=0 WHERE id=?",
+                        (wid,),
+                    )
+                elif status == "waiting":
+                    db.execute("UPDATE watchlist SET miss_count=0, last_search=? WHERE id=?", (now, wid))
+            elif status in ("waiting", "not_found"):
+                misses = int(row["miss_count"] or 0) + 1
+                new_status = "not_found" if (immediate_miss or misses >= self.WATCH_MISS_LIMIT) else status
+                db.execute(
+                    "UPDATE watchlist SET status=?, miss_count=?, last_search=? WHERE id=?",
+                    (new_status, misses, now, wid),
+                )
+            updated = db.execute("SELECT * FROM watchlist WHERE id=?", (wid,)).fetchone()
+            return dict(updated) if updated else None
+
     def watch_item(self, wid):
         with self.write_db() as db:
             row = db.execute("SELECT * FROM watchlist WHERE id=?", (wid,)).fetchone()
             if not row:
                 raise ValueError("想看条目不存在")
-            can_reset = row["status"] in ("baseline", "needs_review", "waiting", "ready_magnet")
+            can_reset = row["status"] in ("baseline", "needs_review", "waiting", "ready_magnet", "not_found")
             if not can_reset and row["status"] == "queued":
                 tid = row["task_id"]
                 t_row = (
@@ -990,14 +1028,17 @@ class Store:
                 elif not db.execute("SELECT 1 FROM connections WHERE id=?", (t_row[1],)).fetchone():
                     can_reset = True
             if can_reset:
-                db.execute("UPDATE watchlist SET status='waiting', task_id=NULL, last_search=0 WHERE id=?", (wid,))
+                db.execute(
+                    "UPDATE watchlist SET status='waiting', task_id=NULL, last_search=0, miss_count=0 WHERE id=?",
+                    (wid,),
+                )
             updated = db.execute("SELECT * FROM watchlist WHERE id=?", (wid,)).fetchone()
             return dict(updated)
 
     def watch_all_baseline(self):
         with self.write_db() as db:
             cur = db.execute(
-                "UPDATE watchlist SET status='waiting', task_id=NULL, last_search=0 "
+                "UPDATE watchlist SET status='waiting', task_id=NULL, last_search=0, miss_count=0 "
                 "WHERE status IN ('baseline', 'needs_review') "
                 "OR (status='queued' AND (task_id IS NULL OR task_id NOT IN "
                 "(SELECT id FROM tasks WHERE status NOT IN ('cancelled', 'failed') "

@@ -501,14 +501,31 @@ def create_app(
                     adapter.http.close()
 
     @app.get("/api/search")
-    def search(q: str = ""):
+    def search(q: str = "", watchlist_id: str = ""):
         if not 1 <= len(q.strip()) <= 100:
             raise ValueError("请输入 1 至 100 字的关键词")
         if is_demo:
             return engine.search(q.strip(), provider="magnet")
         drive = _active_drive()
         mode = store.get_setting("mode", "") or ("quark" if drive else "magnet")
-        return engine.search(q.strip(), provider="quark" if mode == "quark" else "magnet")
+        result = engine.search(q.strip(), provider="quark" if mode == "quark" else "magnet")
+        if watchlist_id:
+            _record_manual_watch_search(watchlist_id, result)
+        return result
+
+    def _record_manual_watch_search(wid: str, result: dict):
+        """手动搜索回写想看条目：找到候选片源则清零计数，没找到则闭环为未找到资源。"""
+        item = store.watchlist_item(wid)
+        if not item or item["status"] not in ("waiting", "not_found"):
+            return
+        items_found = result.get("items") or []
+        if not items_found and result.get("errors"):
+            # 片源源本身报错，无法判断是真的没有资源
+            return
+        candidate = choose_candidate(item["title"], item["year"], items_found, allow_single_episode=False)
+        updated = store.record_watch_search(wid, bool(candidate), immediate_miss=True)
+        if updated and updated["status"] == "waiting":
+            engine.trigger_search_async()
 
     @app.post("/api/import")
     def import_resource(body: Import):

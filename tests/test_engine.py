@@ -199,3 +199,56 @@ def test_visible_baseline_never_auto_downloads_old_items_that_reappear(tmp_path)
         "5": "waiting",
     }
     assert "公开可见" in s.subscription(sub["id"])["message"]
+
+
+def test_zip_archive_counts_as_completed(tmp_path):
+    remote = Remote()
+    remote.scan_files = lambda folder: {"media": ["/Movies/Test/Test.zip"], "other": ["/Movies/Test/cover.jpg"]}
+    s, e, t = setup(tmp_path, remote)
+    e.tick()
+    remote.state = "finished"
+    e.tick()
+    e.tick()
+    assert s.task(t["id"])["status"] == "completed"
+
+
+def test_folder_with_only_non_media_files_fails_for_manual_search(tmp_path):
+    remote = Remote()
+    remote.scan_files = lambda folder: {"media": [], "other": ["/Movies/Test/cover.jpg", "/Movies/Test/a.jpg"]}
+    s, e, t = setup(tmp_path, remote)
+    e.tick()
+    remote.state = "finished"
+    e.tick()
+    assert s.task(t["id"])["status"] == "downloaded"
+    e.tick()
+    e.tick()
+    failed = s.task(t["id"])
+    assert failed["status"] == "failed"
+    assert ".jpg" in failed["message"]
+    assert "手动搜索" in failed["message"]
+
+
+def test_watch_search_misses_close_as_not_found(tmp_path):
+    remote = Remote()
+    s, e, t = setup(tmp_path, remote)
+    sub = s.save_subscription(
+        {
+            "name": "Mine",
+            "user_id": "example",
+            "statuses": ["wish"],
+            "downloader_id": t["downloader_id"],
+            "auto_download": True,
+        }
+    )
+    e.ingest(sub["id"], [{"subject_id": "0", "title": "旧片"}])
+    e.ingest(sub["id"], [{"subject_id": "0", "title": "旧片"}, {"subject_id": "1", "title": "找不到的片", "year": 2024}])
+    wl = next(w for w in s.watchlist() if w["subject_id"] == "1")
+    assert wl["status"] == "waiting"
+    e.search = lambda q, provider=None: {"items": [], "errors": []}
+    for i in range(3):
+        with s.write_db() as db:
+            db.execute("UPDATE watchlist SET last_search=0 WHERE id=?", (wl["id"],))
+        e._search_waiting_inner()
+        cur = s.watchlist_item(wl["id"])
+        assert cur["miss_count"] == i + 1
+        assert cur["status"] == ("not_found" if i == 2 else "waiting")

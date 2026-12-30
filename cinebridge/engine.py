@@ -2,6 +2,7 @@ import contextlib
 import inspect
 import json
 import os
+import posixpath
 import re
 import threading
 import time
@@ -319,7 +320,14 @@ class Engine:
                         self._safe_update_polled_task(
                             task["id"], status="downloaded", progress=100, message="夸克转存完成，正在验证媒体文件"
                         )
-                        files = remote.media_files(task["folder"])
+                        scan_fn = getattr(remote, "scan_files", None)
+                        if callable(scan_fn):
+                            scan = scan_fn(task["folder"]) or {}
+                            files = scan.get("media") or []
+                            others = scan.get("other") or []
+                        else:
+                            files = remote.media_files(task["folder"])
+                            others = []
                         if files:
                             self._verify_retries.pop(task["id"], None)
                             if self._safe_update_polled_task(
@@ -329,6 +337,22 @@ class Engine:
                                 message="夸克转存完成，媒体文件已验证",
                             ):
                                 self.store.event("任务完成，媒体文件已验证")
+                        elif others:
+                            # 目录里只有非视频/zip 文件（如 jpg、字幕），等几轮确认后直接标失败，等用户手动搜索
+                            tries = self._verify_retries.get(task["id"], 0) + 1
+                            if tries >= 3:
+                                self._verify_retries.pop(task["id"], None)
+                                exts = "、".join(
+                                    sorted({posixpath.splitext(x)[1].lower() or "无后缀" for x in others})[:3]
+                                )
+                                if self._safe_update_polled_task(
+                                    task["id"],
+                                    status="failed",
+                                    message=f"夸克转存目录中没有视频或 zip 文件（仅检测到 {exts}），请手动搜索其他片源",
+                                ):
+                                    self.store.event("转存目录无视频或压缩包文件，已标记失败待手动搜索")
+                            else:
+                                self._verify_retries[task["id"]] = tries
                         else:
                             tries = self._verify_retries.get(task["id"], 0) + 1
                             if tries >= 20:
@@ -715,9 +739,15 @@ class Engine:
             if not cur_wl or cur_wl["status"] != "waiting" or not cur_sub or not cur_sub.get("enabled"):
                 continue
             if not candidate:
-                next_ts = short_retry_ts if had_error else now
-                with self.store.write_db() as db:
-                    db.execute("UPDATE watchlist SET last_search=? WHERE id=? AND status='waiting'", (next_ts, item["id"]))
+                if had_error:
+                    with self.store.write_db() as db:
+                        db.execute(
+                            "UPDATE watchlist SET last_search=? WHERE id=? AND status='waiting'",
+                            (short_retry_ts, item["id"]),
+                        )
+                else:
+                    # 连续未命中达到阈值后闭环为 not_found，不再无限停留在找资源中
+                    self.store.record_watch_search(item["id"], False)
                 continue
             if want_auto_dl:
                 pref_did = cur_sub.get("downloader_id", "")
@@ -726,7 +756,8 @@ class Engine:
                     task = self.enqueue_resource(candidate["id"], target_did, watchlist_id=item["id"])
                     with self.store.write_db() as db:
                         db.execute(
-                            "UPDATE watchlist SET status='queued',task_id=?,last_search=? WHERE id=? AND status='waiting'",
+                            "UPDATE watchlist SET status='queued',task_id=?,last_search=?,miss_count=0 "
+                            "WHERE id=? AND status='waiting'",
                             (task["id"], now, item["id"]),
                         )
                     self.wake()
@@ -742,7 +773,8 @@ class Engine:
                     magnet = self.resolve(candidate["id"])
                     with self.store.write_db() as db:
                         db.execute(
-                            "UPDATE watchlist SET status='ready_magnet',best_magnet=?,best_name=?,best_resolution=?,last_search=? WHERE id=? AND status='waiting'",
+                            "UPDATE watchlist SET status='ready_magnet',best_magnet=?,best_name=?,best_resolution=?,"
+                            "last_search=?,miss_count=0 WHERE id=? AND status='waiting'",
                             (
                                 magnet,
                                 candidate.get("name", candidate["title"]),

@@ -251,3 +251,62 @@ def test_quark_qr_start_keeps_session_cookie_and_request_id(monkeypatch):
     assert "_UP_SESSION=second" in poll_requests[1]["cookie"]
     assert captured["ticket"] == "ticket-1"
     assert captured["cookies"].get("_UP_SESSION") == "second"
+
+
+def test_quark_scan_files_accepts_zip_and_reports_other_files():
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "file/info/path_list" in url:
+            return httpx.Response(200, json=_ok([{"fid": "555"}]))
+        if "file/sort" in url:
+            if request.url.params.get("pdir_fid") == "555":
+                return httpx.Response(
+                    200,
+                    json=_ok(
+                        {
+                            "list": [
+                                {"file_name": "Show.zip", "fid": "f1", "dir": False, "size": 999},
+                                {"file_name": "cover.jpg", "fid": "f2", "dir": False, "size": 20},
+                            ]
+                        }
+                    ),
+                )
+        raise AssertionError(url)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), headers={"Cookie": "__puus=abc"})
+    direct = QuarkDirect({"cookie": "__puus=abc"}, http=client)
+    scan = direct.scan_files("/Cue影音")
+    assert scan == {"media": ["/Cue影音/Show.zip"], "other": ["/Cue影音/cover.jpg"]}
+    assert direct.media_files("/Cue影音") == ["/Cue影音/Show.zip"]
+
+
+def test_quark_prepare_reuses_legacy_hash_suffixed_folder():
+    created: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "file/info/path_list" in url:
+            body = json.loads(request.content)
+            if body.get("file_path") == ["/Cue影音/沙丘2"]:
+                return httpx.Response(200, json=_ok([]))
+            return httpx.Response(200, json=_ok([{"fid": "1"}]))
+        if "file/sort" in url and request.url.params.get("pdir_fid") == "1":
+            return httpx.Response(
+                200,
+                json=_ok(
+                    {
+                        "list": [
+                            {"file_name": "沙丘2 [1a2b3c4d]", "fid": "old-fid", "dir": True, "size": 0},
+                        ]
+                    }
+                ),
+            )
+        if url.endswith("/1/clouddrive/file"):
+            created.append(str(request.content))
+            return httpx.Response(200, json=_ok({"fid": "new-fid"}))
+        raise AssertionError(url)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), headers={"Cookie": "__puus=abc"})
+    direct = QuarkDirect({"cookie": "__puus=abc"}, http=client)
+    assert direct.prepare("/Cue影音/沙丘2") == "old-fid"
+    assert created == []

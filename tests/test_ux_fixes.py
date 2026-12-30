@@ -291,7 +291,7 @@ def test_quark_lifecycle_reenqueue_delete_unbind(tmp_path, monkeypatch):
     )
     t1 = client.post("/api/tasks", json={"resource_id": res_a["id"]}).json()
     assert t1["status"] == "queued"
-    assert "/沙丘2 2024 [" in t1["folder"]
+    assert t1["folder"] == "/Cue影音/沙丘2 2024"
     assert t1["provider"] == "quark"
     client.post(f"/api/tasks/{t1['id']}/cancel")
     assert store.task(t1["id"])["status"] == "cancelled"
