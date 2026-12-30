@@ -1,3 +1,9 @@
+# v2.1.7 — 修复 Quark TLS 握手失败
+
+- 夸克客户端之前复用了通用 `_TLS_CTX`（ECDH 固定为 X25519，用于规避 Cloudflare 问题）。`pan.quark.cn` 会以 `TLSV1_ALERT_INTERNAL_ERROR` 拒绝该握手，表现为 `account_info_st` 的 `ConnectError`。
+- Quark 客户端改用默认 TLS context；`uop.quark.cn`、`pan.quark.cn` 和 `drive-pc.quark.cn` 均已验证可连接。
+- 扫码确认后的 Cookie 换取流程现在可以正常到达账号接口。
+
 # v2.1.6 — 修复换取登录态超时
 
 - `pan.quark.cn/list` 会 302 到 `h5.sm.cn`，在容器里会导致换取登录态超时。已移除该请求，按当前夸克流程只使用 `account/info?st=...&lw=scan` + `drive-pc.quark.cn/1/clouddrive/file/sort`。

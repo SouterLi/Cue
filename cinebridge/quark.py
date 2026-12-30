@@ -12,6 +12,7 @@ import logging
 import posixpath
 import random
 import re
+import ssl
 import threading
 import time
 import uuid
@@ -19,7 +20,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from .connectors import _TLS_CTX, _classify_resolved_ip, _discover_system_http_proxy
+from .connectors import _classify_resolved_ip, _discover_system_http_proxy
 from .core import normalize_cloud_path
 
 
@@ -50,6 +51,10 @@ _QR_SESSIONS: dict[str, dict] = {}
 _QR_SESSIONS_LOCK = threading.Lock()
 _QR_SESSION_TTL = 300.0
 _MAX_QR_SESSIONS = 8
+# The connector-wide TLS context pins ECDH to X25519 to avoid a Cloudflare/OpenSSL
+# 3.5 ClientHello issue. pan.quark.cn rejects that handshake with
+# TLSV1_ALERT_INTERNAL_ERROR, so Quark's client must use a default context.
+_QUARK_TLS_CTX = ssl.create_default_context()
 
 
 def _now_ms() -> int:
@@ -75,7 +80,7 @@ def _http_client(cookie: str = "", host_hint: str = "uop.quark.cn") -> httpx.Cli
     if _classify_resolved_ip(host_hint) == "fake_ip":
         proxy_url = _discover_system_http_proxy(allow_port_probe=True)
     return httpx.Client(
-        verify=_TLS_CTX,
+        verify=_QUARK_TLS_CTX,
         timeout=httpx.Timeout(30.0, connect=8.0),
         follow_redirects=True,
         trust_env=False,
