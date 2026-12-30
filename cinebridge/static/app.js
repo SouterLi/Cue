@@ -298,6 +298,7 @@
     searchResults: null,
     searchSeq: 0,
     searchAbort: null,
+    searchWlId: "",
     prewarmAbort: null,
     waitingCopyRids: new Set(),
     magnetCache: new Map(),
@@ -1403,38 +1404,34 @@
     if (!d) return [];
     const isQuarkMode = d.mode === "quark";
     const items = [];
-    const seenTitles = new Set();
-    const wlByCleanTitle = new Map();
-
-    for (const w of d.watchlist || []) {
-      const ck = cleanMovieTitle(w.title).toLowerCase();
-      if (ck && !wlByCleanTitle.has(ck)) wlByCleanTitle.set(ck, w);
-    }
+    const watchlist = d.watchlist || [];
+    const tasks = (d.tasks || []).filter((t) => t.status !== "cancelled");
+    const wlById = new Map(watchlist.map((w) => [w.id, w]));
+    const coveredWl = new Set();
 
     if (isQuarkMode) {
-      const bestTaskByClean = new Map();
-      const orderedKeys = [];
-      for (const t of d.tasks || []) {
-        if (t.status === "cancelled") continue;
-        const clean = cleanMovieTitle(t.title);
-        const ck = clean.toLowerCase();
-        if (!bestTaskByClean.has(ck)) {
-          orderedKeys.push(ck);
-          bestTaskByClean.set(ck, { task: t, clean });
-        } else if (taskStatusRank(t.status) > taskStatusRank(bestTaskByClean.get(ck).task.status)) {
-          bestTaskByClean.set(ck, { task: t, clean });
-        }
+      const linkedByWl = linkedTaskByWatchlist(tasks, watchlist);
+      for (const w of watchlist) {
+        if (!w.task_id || linkedByWl.has(w.id)) continue;
+        const hit = tasks.find((t) => t.id === w.task_id);
+        if (hit) linkedByWl.set(w.id, hit);
       }
+      const chosenTaskToWl = new Map();
+      for (const [wid, t] of linkedByWl) chosenTaskToWl.set(t.id, wlById.get(wid) || null);
+      const ownedTaskIds = new Set(chosenTaskToWl.keys());
+      for (const t of tasks) {
+        if (t.watchlist_id && wlById.has(t.watchlist_id)) ownedTaskIds.add(t.id);
+      }
+      for (const w of watchlist) if (w.task_id) ownedTaskIds.add(w.task_id);
 
-      for (const ck of orderedKeys) {
-        const { task: t, clean } = bestTaskByClean.get(ck);
-        if (seenTitles.has(ck)) continue;
-        seenTitles.add(ck);
-
-        const matchedWl = wlByCleanTitle.get(ck);
-        const localMatch = matchLocalPoster(t.title);
-        const poster =
-          matchedWl?.poster || localMatch?.poster || makeFallbackPoster(clean, t.year || matchedWl?.year);
+      for (const t of tasks) {
+        if (ownedTaskIds.has(t.id) && !chosenTaskToWl.has(t.id)) continue;
+        const wl = chosenTaskToWl.get(t.id) || null;
+        if (wl) coveredWl.add(wl.id);
+        const displayTitle = wl?.title || t.title;
+        const clean = cleanMovieTitle(displayTitle);
+        const localMatch = matchLocalPoster(displayTitle);
+        const poster = wl?.poster || localMatch?.poster || makeFallbackPoster(clean, t.year || wl?.year);
 
         let statusTone = "ok";
         let statusMeta = "已入库夸克";
@@ -1453,13 +1450,13 @@
           statusMeta = "入库待核对";
         }
 
-        const yr = t.year || matchedWl?.year;
+        const yr = t.year || wl?.year;
         items.push({
           key: `task-${t.id}`,
           taskId: t.id,
-          wlId: matchedWl?.id || "",
-          cleanKey: ck,
-          title: matchedWl?.title || clean,
+          wlId: wl?.id || "",
+          cleanKey: wl?.id || t.id,
+          title: displayTitle,
           searchQuery: clean,
           year: yr,
           metaText: yr ? `${yr} · ${statusMeta}` : statusMeta,
@@ -1470,24 +1467,17 @@
       }
     }
 
-    const { byId } = taskMaps();
     const subEnabled = Boolean(d.douban?.enabled);
-    for (const w of d.watchlist || []) {
+    for (const w of watchlist) {
+      if (coveredWl.has(w.id)) continue;
       const clean = cleanMovieTitle(w.title);
-      const ck = clean.toLowerCase();
-      if (seenTitles.has(ck)) continue;
-
-      const linkedTask = isQuarkMode && w.task_id ? byId.get(w.task_id) : null;
       const localMatch = matchLocalPoster(w.title);
       const poster = w.poster || localMatch?.poster || makeFallbackPoster(clean, w.year);
 
       let statusTone = "";
       let statusMeta = "既往想看";
 
-      if (isQuarkMode && linkedTask?.status === "completed") {
-        statusTone = "ok";
-        statusMeta = "已入库夸克";
-      } else if (w.status === "ready_magnet" && w.best_magnet) {
+      if (w.status === "ready_magnet" && w.best_magnet) {
         const rTag = formatRes(w.best_resolution);
         statusTone = "ok";
         statusMeta = rTag ? `已出 ${rTag} 片源` : "已出高清片源";
@@ -1502,7 +1492,7 @@
       items.push({
         key: `wl-${w.id}`,
         wlId: w.id,
-        cleanKey: ck,
+        cleanKey: w.id,
         title: w.title,
         searchQuery: clean,
         year: w.year,
@@ -2742,55 +2732,72 @@
     return "ignored";
   }
 
+  // 按 watchlist_id / task_id 建立「想看条目 ↔ 任务」关联，不依赖标题文本。
+  function linkedTaskByWatchlist(tasks, watchlist) {
+    const linked = new Map();
+    const preferred = new Map((watchlist || []).filter((w) => w.task_id).map((w) => [w.id, w.task_id]));
+    for (const t of tasks) {
+      if (t.status === "cancelled" || !t.watchlist_id) continue;
+      const prev = linked.get(t.watchlist_id);
+      if (!prev) {
+        linked.set(t.watchlist_id, t);
+        continue;
+      }
+      const prefId = preferred.get(t.watchlist_id);
+      if (t.id === prefId && prev.id !== prefId) {
+        linked.set(t.watchlist_id, t);
+      } else if (prev.id !== prefId && taskStatusRank(t.status) > taskStatusRank(prev.status)) {
+        linked.set(t.watchlist_id, t);
+      }
+    }
+    return linked;
+  }
+
   function buildFilmRows() {
     const d = state.data;
     if (!d) return [];
     const isQuarkMode = d.mode === "quark";
     const subEnabled = Boolean(d.douban?.enabled);
-    const wlByClean = new Map();
-    for (const w of d.watchlist || []) {
-      const ck = cleanMovieTitle(w.title).toLowerCase();
-      if (ck && !wlByClean.has(ck)) wlByClean.set(ck, w);
+    const watchlist = d.watchlist || [];
+    const tasks = (d.tasks || []).filter((t) => t.status !== "cancelled");
+    const linkedByWl = linkedTaskByWatchlist(tasks, watchlist);
+    // 兼容旧数据：watchlist.task_id 指向的任务同样视为关联
+    for (const w of watchlist) {
+      if (!w.task_id || linkedByWl.has(w.id)) continue;
+      const hit = tasks.find((t) => t.id === w.task_id);
+      if (hit) linkedByWl.set(w.id, hit);
     }
+    const linkedTaskIds = new Set([...linkedByWl.values()].map((t) => t.id));
 
     const rows = [];
-    const seen = new Set();
+    for (const w of watchlist) {
+      const task = linkedByWl.get(w.id) || null;
+      const clean = cleanMovieTitle(w.title);
+      rows.push({
+        cleanKey: w.id,
+        task,
+        wl: w,
+        clean,
+        title: w.title,
+        year: w.year || task?.year || null,
+        state: filmStateFor(task, w, subEnabled),
+      });
+    }
     if (isQuarkMode) {
-      const bestTask = new Map();
-      for (const t of d.tasks || []) {
-        if (t.status === "cancelled") continue;
-        const ck = cleanMovieTitle(t.title).toLowerCase();
-        const prev = bestTask.get(ck);
-        if (!prev || taskStatusRank(t.status) > taskStatusRank(prev.status)) bestTask.set(ck, t);
-      }
-      for (const [ck, task] of bestTask) {
-        const wl = wlByClean.get(ck) || null;
-        seen.add(ck);
+      for (const task of tasks) {
+        if (linkedTaskIds.has(task.id)) continue;
+        if (task.watchlist_id && watchlist.some((w) => w.id === task.watchlist_id)) continue;
         const clean = cleanMovieTitle(task.title);
         rows.push({
-          cleanKey: ck,
+          cleanKey: task.id,
           task,
-          wl,
+          wl: null,
           clean,
-          title: wl?.title || clean,
-          year: task.year || wl?.year || null,
-          state: filmStateFor(task, wl, subEnabled),
+          title: task.title,
+          year: task.year || null,
+          state: filmStateFor(task, null, subEnabled),
         });
       }
-    }
-    for (const w of d.watchlist || []) {
-      const ck = cleanMovieTitle(w.title).toLowerCase();
-      if (seen.has(ck)) continue;
-      seen.add(ck);
-      rows.push({
-        cleanKey: ck,
-        task: null,
-        wl: w,
-        clean: cleanMovieTitle(w.title),
-        title: w.title,
-        year: w.year || null,
-        state: filmStateFor(null, w, subEnabled),
-      });
     }
     rows.sort((a, b) => FILM_STATES[a.state].rank - FILM_STATES[b.state].rank);
     return rows;
@@ -2854,6 +2861,7 @@
         `<button type="button" class="text-link muted" data-action="focus-on-stage" data-key="${esc(stageKey)}"${wl ? ` data-wl-id="${esc(wl.id)}"` : ""} data-clean="${esc(cleanKey)}">舞台定位</button>`
       );
     }
+    const widAttr = wl ? ` data-wid="${esc(wl.id)}"` : "";
     if (st === "failed") {
       parts.push(
         `<button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(task.id)}">重试</button>`,
@@ -2872,16 +2880,16 @@
       }
     } else if (st === "searching") {
       parts.push(
-        `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}">立即搜片</button>`
+        `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}"${widAttr}>立即搜片</button>`
       );
     } else if (st === "found") {
       parts.push(
         `<button type="button" class="primary btn-sm" data-action="copy-raw-magnet" data-magnet="${esc(wl.best_magnet)}">复制磁力</button>`,
-        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`
+        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}"${widAttr}>重搜</button>`
       );
     } else if (st === "done") {
       parts.push(
-        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`,
+        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}"${widAttr}>重搜</button>`,
         `<button type="button" class="text-link muted" data-action="task-delete" data-tid="${esc(task.id)}">移除记录</button>`
       );
     } else {
@@ -2891,7 +2899,7 @@
         );
       }
       parts.push(
-        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}">Cue 搜片</button>`
+        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}"${widAttr}>Cue 搜片</button>`
       );
     }
     return parts.join("");
@@ -3857,9 +3865,10 @@ volumes:
     }
   }
 
-  async function runSearch(query) {
+  async function runSearch(query, options = {}) {
     const q = (query || "").trim();
     if (!q) return;
+    state.searchWlId = options.watchlistId || "";
     if (searchInput && document.activeElement === searchInput) {
       searchInput.blur();
     }
@@ -4148,7 +4157,7 @@ volumes:
       } else if (action === "back-to-sheet") {
         restoreSheetFromSearch();
       } else if (action === "retry-search") {
-        if (state.query) await runSearch(state.query);
+        if (state.query) await runSearch(state.query, { watchlistId: state.searchWlId });
       } else if (action === "open-sheet") {
         openSheetDrawer(btn.dataset.tab || "watchlist");
       } else if (action === "sheet-status") {
@@ -4462,7 +4471,10 @@ volumes:
         const oldText = btn.textContent;
         btn.textContent = "提交中…";
         try {
-          const task = await api("/api/tasks", { method: "POST", body: { resource_id: rid } });
+          const task = await api("/api/tasks", {
+            method: "POST",
+            body: { resource_id: rid, watchlist_id: state.searchWlId || "" },
+          });
           if (task?.id && rid) {
             state.taskByRid.set(rid, task.id);
             const hit = (state.searchResults?.items || []).find((x) => x.id === rid);
@@ -4642,7 +4654,7 @@ volumes:
           state.searchFilledFromCard = true;
           syncSearchInputDecor();
         }
-        await runSearch(title);
+        await runSearch(title, { watchlistId: btn.dataset.wid || "" });
       } else if (action === "sync-douban") {
         btn.disabled = true;
         const orig = btn.textContent;

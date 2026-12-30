@@ -210,3 +210,34 @@ def test_health_reports_current_package_version(tmp_path):
     c, _ = app(tmp_path)
     version = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]["version"]
     assert c.get("/healthz").json()["version"] == version
+
+
+def test_task_create_links_watchlist_by_id(tmp_path):
+    c, token = app(tmp_path)
+    c.headers["Authorization"] = "Bearer " + token
+    conn = c.post(
+        "/api/connections",
+        json={"name": "夸克", "kind": "quark", "config": {"cookie": "__puus=test", "root": "/Cue影音"}},
+    ).json()
+    r = c.post("/api/import", json={"title": "某部剧 全集 4K", "magnet": "https://pan.quark.cn/s/abcdef?pwd=1234"})
+    assert r.status_code == 200
+    items = c.get("/api/search", params={"q": "某部剧"}).json()["items"]
+    s = c.app.state.store
+    sub = s.save_subscription({"name": "Mine", "user_id": "example", "statuses": ["wish"], "auto_download": False})
+    with s.write_db() as db:
+        db.execute(
+            "INSERT INTO watchlist(id,subscription_id,subject_id,title,year,status,last_search) "
+            "VALUES ('wl-9',?, 'subject-9', '某部剧', 2024, 'waiting', 0)",
+            (sub["id"],),
+        )
+    task = c.post(
+        "/api/tasks", json={"resource_id": items[0]["id"], "downloader_id": conn["id"], "watchlist_id": "wl-9"}
+    ).json()
+    assert task["watchlist_id"] == "wl-9"
+    wl = s.watchlist_item("wl-9")
+    assert wl["status"] == "queued"
+    assert wl["task_id"] == task["id"]
+    bad = c.post(
+        "/api/tasks", json={"resource_id": items[0]["id"], "downloader_id": conn["id"], "watchlist_id": "wl-none"}
+    )
+    assert bad.status_code == 400

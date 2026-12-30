@@ -211,7 +211,7 @@ class Engine:
                         cached_item["info_hash"] = h
         return magnet
 
-    def enqueue_resource(self, rid, downloader_id=""):
+    def enqueue_resource(self, rid, downloader_id="", watchlist_id=""):
         if not downloader_id:
             choices = [c for c in self.store.connections() if c["kind"] in DRIVE_KINDS and c["enabled"]]
             if choices:
@@ -223,7 +223,9 @@ class Engine:
         if item.get("provider") != "quark" or not item.get("share_url"):
             raise ValueError("当前仅支持夸克分享链接，请先安装并配置 PanSou 夸克片源")
         share_url = with_passcode(str(item["share_url"]), str(item.get("passcode") or ""))
-        return self.store.enqueue_quark(item["title"], share_url, c["id"], c["config"].get("root", "/Cue影音"))
+        return self.store.enqueue_quark(
+            item["title"], share_url, c["id"], c["config"].get("root", "/Cue影音"), watchlist_id=watchlist_id
+        )
 
     def tick(self):
         with self._tick_lock:
@@ -721,7 +723,7 @@ class Engine:
                 pref_did = cur_sub.get("downloader_id", "")
                 target_did = pref_did if pref_did in drive_ids else ""
                 try:
-                    task = self.enqueue_resource(candidate["id"], target_did)
+                    task = self.enqueue_resource(candidate["id"], target_did, watchlist_id=item["id"])
                     with self.store.write_db() as db:
                         db.execute(
                             "UPDATE watchlist SET status='queued',task_id=?,last_search=? WHERE id=? AND status='waiting'",

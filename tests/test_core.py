@@ -67,3 +67,36 @@ def test_task_claim_is_atomic(tmp_path):
     s.enqueue("Test", "magnet:?xt=urn:btih:" + "ef" * 20, "local", "/Movies")
     assert s.claim() is not None
     assert Store(tmp_path).claim() is None
+
+
+def test_quark_task_links_to_watchlist_by_id(tmp_path):
+    Store, _, _ = core()
+    s = Store(tmp_path)
+    c = s.save_connection(
+        {"name": "夸克", "kind": "quark", "config": {"cookie": "__puus=test", "root": "/Movies"}}
+    )
+    sub = s.save_subscription({"name": "Mine", "user_id": "example", "statuses": ["wish"], "auto_download": False})
+    with s.write_db() as db:
+        db.execute(
+            "INSERT INTO watchlist(id,subscription_id,subject_id,title,year,status,last_search) "
+            "VALUES ('wl-1',?, 'subject-1', '某部剧', 2024, 'waiting', 0)",
+            (sub["id"],),
+        )
+    task = s.enqueue_quark(
+        "某部剧 全集 4K", "https://pan.quark.cn/s/abcd", c["id"], "/Movies", watchlist_id="wl-1"
+    )
+    assert task["watchlist_id"] == "wl-1"
+    wl = s.watchlist_item("wl-1")
+    assert wl["status"] == "queued"
+    assert wl["task_id"] == task["id"]
+
+    # 同一分享重试/重新入队时仍保持关联
+    again = s.enqueue_quark(
+        "某部剧 全集 4K", "https://pan.quark.cn/s/abcd", c["id"], "/Movies", watchlist_id="wl-1"
+    )
+    assert again["id"] == task["id"]
+    assert again["watchlist_id"] == "wl-1"
+    assert s.watchlist_item("wl-1")["task_id"] == task["id"]
+
+    with pytest.raises(ValueError, match="想看条目不存在"):
+        s.enqueue_quark("别的", "https://pan.quark.cn/s/zzzz", c["id"], "/Movies", watchlist_id="wl-missing")

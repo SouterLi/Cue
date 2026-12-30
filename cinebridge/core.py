@@ -331,7 +331,7 @@ class Store:
                   status TEXT NOT NULL DEFAULT 'queued', progress REAL NOT NULL DEFAULT 0,
                   message TEXT NOT NULL DEFAULT '', files TEXT NOT NULL DEFAULT '[]',
                   provider TEXT NOT NULL DEFAULT 'magnet', resource_url TEXT NOT NULL DEFAULT '',
-                  remote_id TEXT NOT NULL DEFAULT '',
+                  remote_id TEXT NOT NULL DEFAULT '', watchlist_id TEXT NOT NULL DEFAULT '',
                   created REAL NOT NULL, updated REAL NOT NULL, UNIQUE(info_hash,downloader_id));
                 CREATE TABLE IF NOT EXISTS resources(id TEXT PRIMARY KEY, source_id TEXT NOT NULL,
                   title TEXT NOT NULL, data TEXT NOT NULL, created REAL NOT NULL);
@@ -354,6 +354,8 @@ class Store:
                     db.execute("ALTER TABLE tasks ADD COLUMN resource_url TEXT NOT NULL DEFAULT ''")
                 if "remote_id" not in task_columns:
                     db.execute("ALTER TABLE tasks ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''")
+                if "watchlist_id" not in task_columns:
+                    db.execute("ALTER TABLE tasks ADD COLUMN watchlist_id TEXT NOT NULL DEFAULT ''")
                 columns = {r[1] for r in db.execute("PRAGMA table_info(watchlist)")}
                 if "cover" not in columns:
                     db.execute("ALTER TABLE watchlist ADD COLUMN cover TEXT NOT NULL DEFAULT ''")
@@ -562,7 +564,7 @@ class Store:
             saved = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
         return self._decode_task(saved)
 
-    def enqueue_quark(self, title, share_url, downloader_id, root, passcode=""):
+    def enqueue_quark(self, title, share_url, downloader_id, root, passcode="", watchlist_id=""):
         from .quark import parse_share_url, with_passcode
 
         canonical = with_passcode(share_url, passcode)
@@ -575,6 +577,8 @@ class Store:
         folder = norm_root.rstrip("/") + "/" + safe_folder(clean_name) + " [" + h[:8] + "]"
         now = time.time()
         with self.write_db() as db:
+            if watchlist_id and not db.execute("SELECT 1 FROM watchlist WHERE id=?", (watchlist_id,)).fetchone():
+                raise ValueError("想看条目不存在")
             existing = db.execute(
                 "SELECT id, status FROM tasks WHERE info_hash=? AND downloader_id=?", (h, downloader_id)
             ).fetchone()
@@ -583,15 +587,22 @@ class Store:
                 if old_status in ("cancelled", "failed"):
                     db.execute(
                         "UPDATE tasks SET title=?,magnet='',provider='quark',resource_url=?,remote_id='',"
-                        "folder=?,status='queued',progress=0,message='已重新提交',updated=? WHERE id=?",
-                        (title[:200], canonical, folder, now, tid),
+                        "folder=?,status='queued',progress=0,message='已重新提交',watchlist_id=?,updated=? WHERE id=?",
+                        (title[:200], canonical, folder, watchlist_id, now, tid),
                     )
+                elif watchlist_id:
+                    db.execute("UPDATE tasks SET watchlist_id=? WHERE id=?", (watchlist_id, tid))
             else:
                 tid = uuid.uuid4().hex
                 db.execute(
                     "INSERT INTO tasks(id,title,magnet,info_hash,downloader_id,folder,provider,resource_url,"
-                    "created,updated) VALUES (?,?,'',?,?,?,'quark',?,?,?)",
-                    (tid, title[:200], h, downloader_id, folder, canonical, now, now),
+                    "watchlist_id,created,updated) VALUES (?,?,'',?,?,?,'quark',?,?,?,?)",
+                    (tid, title[:200], h, downloader_id, folder, canonical, watchlist_id, now, now),
+                )
+            if watchlist_id:
+                db.execute(
+                    "UPDATE watchlist SET status='queued', task_id=?, last_search=? WHERE id=?",
+                    (tid, now, watchlist_id),
                 )
             saved = db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
         return self._decode_task(saved)

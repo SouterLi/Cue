@@ -198,6 +198,7 @@ class Import(Model):
 class Task(Model):
     resource_id: str
     downloader_id: str = ""
+    watchlist_id: str = ""
 
 
 class RetryOptions(Model):
@@ -572,7 +573,7 @@ def create_app(
     def task_create(body: Task):
         _guard_demo()
         try:
-            task = engine.enqueue_resource(body.resource_id, body.downloader_id)
+            task = engine.enqueue_resource(body.resource_id, body.downloader_id, watchlist_id=body.watchlist_id)
             engine.wake()
             return task
         except Exception as exc:
