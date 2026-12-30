@@ -119,6 +119,7 @@ ghcr.io/<你的 GitHub 用户名>/cue-quark:latest
 使用方式：
 
 1. 把本仓库推送到你自己的 GitHub 仓库（fork 或新建都可以），并允许 Actions 运行。
+   - Fork 仓库第一次要在 Actions 页面点一次 **I understand my workflows, go ahead and enable them**；之后在 `publish-image` 里点 **Run workflow** 选择 `quark-edition`。
 2. 等 Actions 构建完成；极空间 Compose 里把 `image` 改成上面的 GHCR 地址。
 3. 之后更新只需 push 代码 → 等构建完成 → 在极空间 Compose 项目里拉取镜像/重新部署。
 4. 首次构建的 GHCR package 默认可能是私有，需要在 GitHub Packages 设置里改成 public，或在极空间 Docker 中登录 GHCR。
@@ -204,7 +205,7 @@ python -m pytest -q
 
 ## 许可与参考
 
-基于 [Cue](https://github.com/Mukicheung/Cue) 修改，沿用 [MIT License](./LICENSE)。  
+基于 [Cue](https://github.com/Mukicheung/Cue) 修改，沿用 [Apache License 2.0](./LICENSE)。  
 夸克接口行为参考了公开社区项目（[quark-auto-save](https://github.com/Cp0204/quark-auto-save)、[quark-flow](https://github.com/lnshyo/quark-flow)、[quark-api](https://github.com/wlor0623/quark-api)）；本分支独立实现，不直接拷贝其源码。  
 二维码生成使用 MIT 许可的 [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)。  
 搜索服务使用 [PanSou](https://github.com/fish2018/pansou)。
