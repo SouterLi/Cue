@@ -8,6 +8,7 @@ user's drive, poll the transfer task, and verify media files.
 from __future__ import annotations
 
 import json
+import logging
 import posixpath
 import random
 import re
@@ -39,6 +40,8 @@ MEDIA_EXTS = {
     ".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".m2ts", ".iso", ".wmv", ".flv", ".webm", ".rmvb"
 }
 _AUTH_CODES = {401, 31001, 11001, 10001}
+logger = logging.getLogger("uvicorn.error")
+_last_qr_wait_log = 0.0
 
 
 def _now_ms() -> int:
@@ -127,6 +130,29 @@ def _cookie_header(client: httpx.Client) -> str:
     return "; ".join(f"{key}={value}" for key, value in latest.items())
 
 
+def _cookie_map(header: str) -> dict[str, str]:
+    cookies: dict[str, str] = {}
+    for part in str(header or "").split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if name:
+            cookies[name] = value.strip()
+    return cookies
+
+
+def _cookie_header_from_map(cookies: dict[str, str]) -> str:
+    return "; ".join(f"{key}={value}" for key, value in cookies.items())
+
+
+def _merge_client_cookies(cookies: dict[str, str], client: httpx.Client) -> None:
+    for cookie in client.cookies.jar:
+        domain = (cookie.domain or "").lstrip(".").lower()
+        if domain == "quark.cn" or domain.endswith(".quark.cn"):
+            cookies[cookie.name] = cookie.value
+
+
 def _build_login_url(token: str) -> str:
     query = urlencode(
         {
@@ -167,16 +193,25 @@ def qr_start() -> dict:
 
 
 def _complete_cookie(service_ticket: str) -> tuple[str, str, str]:
+    cookies: dict[str, str] = {}
     try:
-        with _http_client(host_hint="pan.quark.cn") as http:
-            http.get(
-                "https://pan.quark.cn/account/info",
-                params={"st": service_ticket, "lw": "scan"},
-            )
-            http.get("https://pan.quark.cn/list")
-            http.get(
+        def fetch(url: str, params: dict | None = None) -> httpx.Response:
+            with _http_client(host_hint="pan.quark.cn") as http:
+                if cookies:
+                    http.headers["Cookie"] = _cookie_header_from_map(cookies)
+                response = http.get(url, params=params)
+                _merge_client_cookies(cookies, http)
+                return response
+
+        fetch(
+            "https://pan.quark.cn/account/info",
+            {"st": service_ticket, "lw": "scan"},
+        )
+        steps: list[tuple[str, dict | None]] = [
+            ("https://pan.quark.cn/list", None),
+            (
                 f"{BASE_PC}/1/clouddrive/file/sort",
-                params={
+                {
                     "pr": "ucpro",
                     "fr": "pc",
                     "uc_param_str": "",
@@ -187,12 +222,39 @@ def _complete_cookie(service_ticket: str) -> tuple[str, str, str]:
                     "_fetch_sub_dirs": "0",
                     "_sort": "file_type:asc,updated_at:desc",
                 },
+            ),
+            (
+                f"{BASE_DRIVE}/1/clouddrive/member",
+                {
+                    "pr": "ucpro",
+                    "fr": "pc",
+                    "uc_param_str": "",
+                    "fetch_subscribe": "true",
+                },
+            ),
+        ]
+        for url, params in steps:
+            if "__puus" in cookies:
+                break
+            fetch(url, params)
+        if not cookies:
+            raise QuarkAuthError("夸克登录确认未返回 Cookie，请重试")
+        cookie = _cookie_header_from_map(cookies)
+        if "__puus" not in cookies:
+            logger.warning(
+                "Quark QR login completed but __puus is missing; cookie keys=%s",
+                sorted(cookies.keys()),
             )
-            cookie = _cookie_header(http)
-            if not cookie:
-                raise QuarkAuthError("夸克登录确认未返回 Cookie，请重试")
-            info = _account_info_with_client(http)
-            return cookie, info["account"], info["uid"]
+        try:
+            with _http_client(cookie, host_hint="pan.quark.cn") as verify_http:
+                info = _account_info_with_client(verify_http)
+        except QuarkAuthError:
+            logger.warning(
+                "Quark QR cookie verification failed; cookie keys=%s",
+                sorted(cookies.keys()),
+            )
+            raise
+        return cookie, info["account"], info["uid"]
     except QuarkAuthError:
         raise
     except httpx.HTTPError:
@@ -207,7 +269,14 @@ def _account_info_with_client(http: httpx.Client) -> dict:
     success = bool(obj.get("success")) or code in ("OK", "0", "")
     nickname = str(data.get("nickname") or data.get("username") or "").strip()
     if not success or not nickname:
-        raise QuarkAuthError("夸克登录已失效，请重新扫码绑定")
+        logger.warning(
+            "Quark account info rejected: success=%s code=%s nickname_present=%s message=%s",
+            success,
+            code,
+            bool(nickname),
+            _api_error(obj),
+        )
+        raise QuarkAuthError("夸克登录已失效，请重新扫码绑定或粘贴新的 Cookie")
     return {
         "account": nickname,
         "uid": str(data.get("user_id") or data.get("uid") or ""),
@@ -215,6 +284,7 @@ def _account_info_with_client(http: httpx.Client) -> dict:
 
 
 def qr_poll(token: str) -> dict:
+    global _last_qr_wait_log
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", token or ""):
         raise ValueError("无效的二维码标识")
     request_id = str(uuid.uuid4())
@@ -240,8 +310,15 @@ def qr_poll(token: str) -> dict:
         except (TypeError, ValueError):
             status = 0
         if status == 50004001:
+            now = time.time()
+            if now - _last_qr_wait_log > 30:
+                _last_qr_wait_log = now
+                logger.warning("Quark QR poll still waiting for phone confirmation (status=50004001)")
             return {"state": "waiting", "message": "等待手机扫码确认"}
         if status in (50004002, 50004003, 50004004, 50001):
+            logger.warning(
+                "Quark QR login failed/expired: status=%s message=%s", status, _api_error(obj)
+            )
             return {"state": "expired", "message": "二维码已过期或确认失败，请刷新重试"}
         message = _api_error(obj)
         if "过期" in message or "expire" in message.lower() or "not found" in message.lower():
@@ -370,27 +447,61 @@ class QuarkDirect:
                     "_sort": "file_type:asc,updated_at:desc",
                 },
             )
+            self.http.get(
+                f"{BASE_DRIVE}/1/clouddrive/member",
+                params={
+                    "pr": "ucpro",
+                    "fr": "pc",
+                    "uc_param_str": "",
+                    "fetch_subscribe": "true",
+                },
+            )
         except httpx.HTTPError:
             raise QuarkAuthError("夸克登录已失效，请重新扫码绑定") from None
-        fresh = _cookie_header(self.http)
+        merged = _cookie_map(self.cookie)
+        _merge_client_cookies(merged, self.http)
+        fresh = _cookie_header_from_map(merged)
         if fresh:
             self.cookie = fresh
             self.http.headers["Cookie"] = fresh
 
     def user_info(self) -> dict:
-        try:
-            resp = self.http.get("https://pan.quark.cn/account/info", params={"fr": "pc", "platform": "pc"})
-            obj = _json_or_error(resp, "读取夸克账号状态")
-        except httpx.HTTPError:
-            raise ValueError("夸克网盘连接失败，请检查网络后重试") from None
-        if not _is_success(obj):
-            if _is_auth_error(obj):
-                raise QuarkAuthError("夸克登录已失效，请重新扫码绑定")
-            raise ValueError("读取夸克账号失败：Cookie 可能无效或已过期")
+        obj: dict | None = None
+        for attempt in range(2):
+            try:
+                resp = self.http.get(
+                    "https://pan.quark.cn/account/info", params={"fr": "pc", "platform": "pc"}
+                )
+                obj = _json_or_error(resp, "读取夸克账号状态")
+            except httpx.HTTPError:
+                raise ValueError("夸克网盘连接失败，请检查网络后重试") from None
+            except QuarkAuthError as exc:
+                if attempt == 0:
+                    self._refresh_cookie()
+                    continue
+                logger.warning("Quark account info request failed: %s", exc)
+                raise
+            if not _is_success(obj):
+                if attempt == 0 and _is_auth_error(obj):
+                    self._refresh_cookie()
+                    continue
+                logger.warning(
+                    "Quark account info failed: code=%s message=%s",
+                    obj.get("code"),
+                    _api_error(obj),
+                )
+                if _is_auth_error(obj):
+                    raise QuarkAuthError("夸克登录已失效，请重新扫码绑定")
+                raise ValueError("读取夸克账号失败：Cookie 可能无效或已过期")
+            break
+        obj = obj or {}
         data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
         account = str(data.get("nickname") or self.config.get("account") or "我的夸克")
         uid = str(data.get("user_id") or data.get("uid") or "")
         if not data.get("nickname") and not uid:
+            logger.warning(
+                "Quark account info returned no identity; data keys=%s", sorted(data.keys())
+            )
             raise QuarkAuthError("夸克 Cookie 无效或已过期，请重新登录")
         return {
             "ok": True,

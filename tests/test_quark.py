@@ -111,6 +111,45 @@ def test_quark_direct_submit_share_and_poll_status():
     assert body["stoken"] == "stoken1"
 
 
+def test_complete_cookie_merges_domains_and_member_cookie(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/account/info" and "st" in request.url.params:
+            return httpx.Response(200, json={"success": True}, headers={"Set-Cookie": "__pus=abc; Path=/"})
+        if path == "/list":
+            return httpx.Response(200, text="ok")
+        if path == "/1/clouddrive/file/sort":
+            return httpx.Response(200, json=_ok({"list": []}))
+        if path == "/1/clouddrive/member":
+            return httpx.Response(
+                200, json=_ok({}), headers={"Set-Cookie": "__puus=xyz; Path=/"}
+            )
+        if path == "/account/info":
+            if "__puus=xyz" in request.headers.get("cookie", ""):
+                return httpx.Response(
+                    200,
+                    json={
+                        "success": True,
+                        "code": "OK",
+                        "data": {"nickname": "测试用户", "user_id": "888"},
+                    },
+                )
+            return httpx.Response(200, json={"success": False, "code": "401", "message": "未登录"})
+        raise AssertionError(path)
+
+    def fake_client(cookie="", host_hint=""):
+        client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+        if cookie:
+            client.headers["Cookie"] = cookie
+        return client
+
+    monkeypatch.setattr(quark, "_http_client", fake_client)
+    cookie, account, uid = quark._complete_cookie("ticket-1")
+    assert "__puus=xyz" in cookie
+    assert account == "测试用户"
+    assert uid == "888"
+
+
 def test_quark_qr_poll_statuses(monkeypatch):
     state = {"status": 50004001}
 

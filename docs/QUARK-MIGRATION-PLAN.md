@@ -13,7 +13,7 @@
 - 启动时会自动清理旧数据库中的 `p115` / `cd2` 连接及任务，并将 `mode=115` 重置为 `magnet`。
 - 前端新增夸克扫码面板、PanSou 配置、「存夸克」按钮与任务状态；二维码改由浏览器端 `qrcode-generator` 生成，不再需要 Python 的 `segno`。
 - 新增 `docker-compose.zspace.yml`（上游镜像 + 源码挂载）与 `docker-compose.prebuilt.yml`（自建镜像）。
-- 全套测试：`104 passed, 1 skipped`。
+- 全套测试：`105 passed, 1 skipped`。
 
 ---
 
