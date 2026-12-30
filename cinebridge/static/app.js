@@ -312,6 +312,7 @@
     ignoringPopCount: 0,
     sheetTab: "watchlist",
     sheetFilter: "",
+    sheetStatus: "all",
     pendingSheetRefresh: false,
     setupMode: "quark",
     settingsMode: "quark",
@@ -995,6 +996,15 @@
     if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前同步`;
     if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前同步`;
     return `${Math.floor(diff / 86400)} 天前同步`;
+  }
+
+  function formatAgo(ts) {
+    if (!ts) return "";
+    const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    return `${Math.floor(diff / 86400)} 天前`;
   }
 
   function doubanDisplayName(sub) {
@@ -2370,18 +2380,24 @@
   function renderWatchlistFilterTopInnerHtml(d) {
     const wl = d?.watchlist || [];
     const sub = d?.douban;
-    if (!sub) return "";
     const baselineCount = wl.filter((w) => w.status === "baseline" || w.status === "needs_review").length;
     const watchAllBtn =
       baselineCount > 0
         ? `<button type="button" class="text-link" data-action="watch-all-baseline">全部纳入追更 (${baselineCount})</button>`
         : "";
+    const taskCount = (d?.tasks || []).filter((t) => t.status !== "cancelled").length;
+    const summary = sub
+      ? `${esc(doubanDisplayName(sub))} · ${formatRelativeTime(sub.last_poll)} · 共 ${wl.length} 部`
+      : `夸克入库记录 · 共 ${taskCount} 条`;
+    const subActions = sub
+      ? `<button type="button" class="text-link" data-action="sync-douban" data-sid="${esc(sub.id)}">立即同步</button>
+         <button type="button" class="text-link muted" data-action="open-settings-douban">设置</button>`
+      : "";
     return `
-      <span class="help">${esc(doubanDisplayName(sub))} · ${formatRelativeTime(sub.last_poll)} · 共 ${wl.length} 部</span>
+      <span class="help">${summary}</span>
       <div class="row-actions">
         ${watchAllBtn}
-        <button type="button" class="text-link" data-action="sync-douban" data-sid="${esc(sub.id)}">立即同步</button>
-        <button type="button" class="text-link muted" data-action="open-settings-douban">设置</button>
+        ${subActions}
       </div>
     `;
   }
@@ -2391,7 +2407,6 @@
     if (
       activeFilter &&
       state.drawerMode === "sheet" &&
-      (state.data?.mode !== "quark" || state.sheetTab !== "tasks") &&
       state.data?.douban &&
       !state.data?.demo_mode
     ) {
@@ -2402,12 +2417,14 @@
       // 原地更新列表与顶部计数栏，绝不销毁聚焦中的 <input> 节点防止 iOS Safari 软键盘塌陷收起
       const slot = $("#sheet-list-slot", drawerContent);
       const topBar = $(".sheet-filter-top", drawerContent);
+      const chipBar = $("#sheet-status-chips", drawerContent);
       if (slot) {
-        slot.innerHTML = renderWatchlistRowsHtml(false);
+        slot.innerHTML = renderFilmRowsHtml(false);
         if (topBar) topBar.innerHTML = renderWatchlistFilterTopInnerHtml(state.data);
+        if (chipBar) chipBar.innerHTML = renderFilmStatusChipsHtml();
         const inp = $("#sheet-filter-input", drawerContent);
         if (inp) {
-          inp.placeholder = `在 ${(state.data.watchlist || []).length} 部想看片单中快速搜索片名或年份...`;
+          inp.placeholder = `在 ${buildFilmRows().length} 部影片中搜索片名或年份...`;
         }
         return;
       }
@@ -2484,6 +2501,7 @@
     }
     state.sheetTab = snap?.tab || "watchlist";
     state.sheetFilter = snap?.filter || "";
+    state.sheetStatus = snap?.status || "all";
     state.drawerMode = "sheet";
     drawerContent.innerHTML = renderSheetDrawerHtml(false);
     const body = $(".drawer-body", drawerContent);
@@ -2688,203 +2706,287 @@
     `;
   }
 
-  function renderWatchlistRowsHtml(animateRows = false) {
-    const d = state.data;
-    if (!d) return "";
-    const wl = d.watchlist || [];
-    const sub = d.douban;
-    const isQuarkMode = d.mode === "quark";
-    const kw = state.sheetFilter.trim().toLowerCase();
-    const filteredWl = kw
-      ? wl.filter(
-          (w) =>
-            String(w.title || "").toLowerCase().includes(kw) ||
-            String(w.year || "").includes(kw)
-        )
-      : wl;
-    const { byId, byCleanTitle } = taskMaps();
+  const FILM_STATES = {
+    failed: { label: "转存失败", tone: "danger", rank: 0, chip: "failed" },
+    review: { label: "待核对", tone: "warn", rank: 1, chip: "failed" },
+    transferring: { label: "正在入库", tone: "blue", rank: 2, chip: "transferring" },
+    searching: { label: "找资源中", tone: "blue", rank: 3, chip: "searching" },
+    found: { label: "已找到片源", tone: "gold", rank: 4, chip: "searching" },
+    done: { label: "已入库夸克", tone: "ok", rank: 5, chip: "done" },
+    ignored: { label: "未追更", tone: "", rank: 6, chip: "ignored" },
+  };
 
-    if (!filteredWl.length) {
-      return `<div class="empty-row">${kw ? `没有匹配“${esc(state.sheetFilter.trim())}”的想看影片。` : "想看列表暂无影片。"}</div>`;
+  const FILM_STATUS_CHIPS = [
+    { key: "all", label: "全部" },
+    { key: "failed", label: "失败" },
+    { key: "searching", label: "找资源" },
+    { key: "transferring", label: "入库中" },
+    { key: "done", label: "已入库" },
+    { key: "ignored", label: "未追更" },
+  ];
+
+  function filmStateFor(task, wl, subEnabled) {
+    if (task) {
+      if (task.status === "failed") return "failed";
+      if (task.status === "needs_review") return "review";
+      if (task.status === "completed") return "done";
+      if (["queued", "submitting", "submitted", "downloading", "downloaded"].includes(task.status)) {
+        return "transferring";
+      }
+    }
+    if (wl) {
+      if (wl.status === "ready_magnet" && wl.best_magnet) return "found";
+      if (wl.status === "waiting" && subEnabled) return "searching";
+      if (wl.status === "queued") return "transferring";
+    }
+    return "ignored";
+  }
+
+  function buildFilmRows() {
+    const d = state.data;
+    if (!d) return [];
+    const isQuarkMode = d.mode === "quark";
+    const subEnabled = Boolean(d.douban?.enabled);
+    const wlByClean = new Map();
+    for (const w of d.watchlist || []) {
+      const ck = cleanMovieTitle(w.title).toLowerCase();
+      if (ck && !wlByClean.has(ck)) wlByClean.set(ck, w);
     }
 
-    const rows = filteredWl
-      .map((w) => {
-        const clean = cleanMovieTitle(w.title);
-        const linked =
-          isQuarkMode && ((w.task_id && byId.get(w.task_id)) || byCleanTitle.get(clean.toLowerCase()));
+    const rows = [];
+    const seen = new Set();
+    if (isQuarkMode) {
+      const bestTask = new Map();
+      for (const t of d.tasks || []) {
+        if (t.status === "cancelled") continue;
+        const ck = cleanMovieTitle(t.title).toLowerCase();
+        const prev = bestTask.get(ck);
+        if (!prev || taskStatusRank(t.status) > taskStatusRank(prev.status)) bestTask.set(ck, t);
+      }
+      for (const [ck, task] of bestTask) {
+        const wl = wlByClean.get(ck) || null;
+        seen.add(ck);
+        const clean = cleanMovieTitle(task.title);
+        rows.push({
+          cleanKey: ck,
+          task,
+          wl,
+          clean,
+          title: wl?.title || clean,
+          year: task.year || wl?.year || null,
+          state: filmStateFor(task, wl, subEnabled),
+        });
+      }
+    }
+    for (const w of d.watchlist || []) {
+      const ck = cleanMovieTitle(w.title).toLowerCase();
+      if (seen.has(ck)) continue;
+      seen.add(ck);
+      rows.push({
+        cleanKey: ck,
+        task: null,
+        wl: w,
+        clean: cleanMovieTitle(w.title),
+        title: w.title,
+        year: w.year || null,
+        state: filmStateFor(null, w, subEnabled),
+      });
+    }
+    rows.sort((a, b) => FILM_STATES[a.state].rank - FILM_STATES[b.state].rank);
+    return rows;
+  }
 
-        let badge = `<span class="badge">既往想看</span>`;
-        let watchBtn = "";
-        let extraBtn = `<button type="button" class="primary btn-sm" data-action="quick-search" data-title="${esc(clean)}">Cue 搜片</button>`;
+  function renderFilmStatusChipsHtml() {
+    const rows = buildFilmRows();
+    const counts = { all: rows.length, failed: 0, searching: 0, transferring: 0, done: 0, ignored: 0 };
+    for (const r of rows) counts[FILM_STATES[r.state].chip] += 1;
+    const active = state.sheetStatus || "all";
+    const chips = FILM_STATUS_CHIPS.filter((c) => c.key === "all" || counts[c.key] > 0 || c.key === active)
+      .map(
+        (c) =>
+          `<button type="button" class="status-chip ${active === c.key ? "active" : ""}" data-action="sheet-status" data-status="${c.key}">${c.label}<span class="num">${counts[c.key]}</span></button>`
+      )
+      .join("");
+    return `<div class="status-chips" role="tablist" aria-label="按状态筛选">${chips}</div>`;
+  }
 
-        if (isQuarkMode && linked) {
-          if (linked.status === "completed") {
-            badge = `<span class="badge ok">已入库夸克</span>`;
-            extraBtn = `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`;
-          } else if (["queued", "submitting", "submitted", "downloading", "downloaded"].includes(linked.status)) {
-            badge = `<span class="badge blue">正在存夸克</span>`;
-            extraBtn = "";
-          }
-        } else if (w.status === "ready_magnet" && w.best_magnet) {
-          const rTag = formatRes(w.best_resolution);
-          badge = `<span class="badge ok">已找到${rTag ? ` ${rTag}` : "高清"}磁力</span>`;
-          extraBtn = `<button type="button" class="primary btn-sm" data-action="copy-raw-magnet" data-magnet="${esc(w.best_magnet)}">复制磁力</button>`;
-        } else if (w.status === "waiting" && sub?.enabled) {
-          badge = `<span class="badge blue">自动追更中</span>`;
-        } else if (w.status === "baseline" || w.status === "needs_review") {
-          badge = `<span class="badge">既往想看</span>`;
-          watchBtn = `<button type="button" class="ghost btn-sm" data-action="watch-item" data-wid="${esc(w.id)}">开启追更</button>`;
-        }
+  function filmRowDetailHtml(row, subEnabled) {
+    const { task, wl, state: st } = row;
+    if (st === "failed") {
+      return `<span class="task-err-text">${esc(task?.message || "提交失败，请检查夸克登录态或空间余量")}</span>`;
+    }
+    if (st === "review") {
+      return `<span class="task-warn-text">${esc(task?.message || "提交超时待核对")}</span>`;
+    }
+    if (st === "transferring") {
+      if (task?.status === "downloading") {
+        const pct = Math.max(0, Math.min(100, Math.round(task.progress || 0)));
+        return `<span class="num">转存中 ${pct}%</span><progress class="task-progress" max="100" value="${pct}"></progress>`;
+      }
+      if (task && task.status !== "queued") {
+        return `<span>${esc(task.message || "已提交夸克，等待转存")}</span>`;
+      }
+      return `<span>已排队，等待提交夸克</span>`;
+    }
+    if (st === "searching") {
+      const last = wl?.last_search ? `上次搜索 ${formatAgo(wl.last_search)}` : "尚未搜索，等待首次检索";
+      return `<span>每 6 小时自动搜索 · ${esc(last)}</span>`;
+    }
+    if (st === "found") {
+      const rTag = formatRes(wl?.best_resolution);
+      return `<span>${rTag ? `${rTag} 片源` : "高清片源"}已就绪，可复制磁力下载</span>`;
+    }
+    if (st === "done") {
+      return `<span>已转存到 ${esc(task?.folder || "/Cue影音")}</span>`;
+    }
+    let reason = "历史想看，未纳入自动追更";
+    if (wl?.status === "needs_review") reason = "历史想看待确认，未纳入自动追更";
+    else if (wl?.status === "waiting" && !subEnabled) reason = "豆瓣追更未开启，暂未自动搜索";
+    return `<span>${esc(reason)}</span>`;
+  }
 
+  function filmRowActionsHtml(row) {
+    const { task, wl, state: st, clean, cleanKey } = row;
+    const parts = [];
+    const stageKey = task ? `task-${task.id}` : wl ? `wl-${wl.id}` : "";
+    if (stageKey) {
+      parts.push(
+        `<button type="button" class="text-link muted" data-action="focus-on-stage" data-key="${esc(stageKey)}"${wl ? ` data-wl-id="${esc(wl.id)}"` : ""} data-clean="${esc(cleanKey)}">舞台定位</button>`
+      );
+    }
+    if (st === "failed") {
+      parts.push(
+        `<button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(task.id)}">重试</button>`,
+        `<button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(task.id)}">移除</button>`
+      );
+    } else if (st === "review") {
+      parts.push(
+        `<button type="button" class="ghost btn-sm" data-action="task-retry-confirm" data-tid="${esc(task.id)}">确认重试</button>`,
+        `<button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(task.id)}">移除</button>`
+      );
+    } else if (st === "transferring") {
+      if (task && task.status === "queued") {
+        parts.push(
+          `<button type="button" class="text-link muted" data-action="task-cancel" data-tid="${esc(task.id)}">取消</button>`
+        );
+      }
+    } else if (st === "searching") {
+      parts.push(
+        `<button type="button" class="ghost btn-sm" data-action="quick-search" data-title="${esc(clean)}">立即搜片</button>`
+      );
+    } else if (st === "found") {
+      parts.push(
+        `<button type="button" class="primary btn-sm" data-action="copy-raw-magnet" data-magnet="${esc(wl.best_magnet)}">复制磁力</button>`,
+        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`
+      );
+    } else if (st === "done") {
+      parts.push(
+        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}">重搜</button>`,
+        `<button type="button" class="text-link muted" data-action="task-delete" data-tid="${esc(task.id)}">移除记录</button>`
+      );
+    } else {
+      if (wl && (wl.status === "baseline" || wl.status === "needs_review")) {
+        parts.push(
+          `<button type="button" class="ghost btn-sm" data-action="watch-item" data-wid="${esc(wl.id)}">开启追更</button>`
+        );
+      }
+      parts.push(
+        `<button type="button" class="text-link muted" data-action="quick-search" data-title="${esc(clean)}">Cue 搜片</button>`
+      );
+    }
+    return parts.join("");
+  }
+
+  function renderFilmRowsHtml(animateRows = false) {
+    const d = state.data;
+    if (!d) return "";
+    const rows = buildFilmRows();
+    if (!rows.length) {
+      return `<div class="empty-row">想看列表暂无影片，也没有夸克入库记录。</div>`;
+    }
+    const kw = state.sheetFilter.trim().toLowerCase();
+    const status = state.sheetStatus || "all";
+    const filtered = rows.filter((r) => {
+      if (status !== "all" && FILM_STATES[r.state].chip !== status) return false;
+      if (kw && !(String(r.title || "").toLowerCase().includes(kw) || String(r.year || "").includes(kw))) {
+        return false;
+      }
+      return true;
+    });
+    if (!filtered.length) {
+      const reason = kw ? `没有匹配“${esc(state.sheetFilter.trim())}”的影片。` : "当前筛选下没有影片。";
+      return `<div class="empty-row">${reason}</div>`;
+    }
+    const subEnabled = Boolean(d.douban?.enabled);
+    const items = filtered
+      .map((row) => {
+        const meta = FILM_STATES[row.state];
+        const badge = `<span class="badge ${meta.tone}">${meta.label}</span>`;
+        const detail = filmRowDetailHtml(row, subEnabled);
+        const actions = filmRowActionsHtml(row);
         return `
-          <li class="row-item">
+          <li class="row-item film-row state-${row.state}">
             <div class="row-main">
-              <div class="row-title">${esc(w.title)}</div>
-              <div class="row-sub">${badge}${w.year ? `<span class="num">${esc(w.year)}</span>` : ""}</div>
+              <div class="row-title">${esc(row.title)}</div>
+              <div class="row-sub">${badge}${row.year ? `<span class="num">${esc(row.year)}</span>` : ""}${detail}</div>
             </div>
-            <div class="row-actions">
-              <button type="button" class="text-link muted" data-action="focus-on-stage" data-key="wl-${esc(w.id)}" data-wl-id="${esc(w.id)}" data-clean="${esc(clean.toLowerCase())}">舞台定位</button>
-              ${watchBtn}
-              ${extraBtn}
-            </div>
+            <div class="row-actions">${actions}</div>
           </li>
         `;
       })
       .join("");
-
-    return `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${rows}</ul>`;
+    return `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${items}</ul>`;
   }
 
   function renderSheetDrawerHtml(animateRows = false) {
     const d = state.data;
     if (!d) return "";
     const isQuarkMode = d.mode === "quark";
-    const wl = d.watchlist || [];
-    const tasks = (d.tasks || []).filter((t) => t.status !== "cancelled");
-    if (!isQuarkMode && state.sheetTab === "tasks") {
-      state.sheetTab = "watchlist";
-    }
-    const isWl = !isQuarkMode || state.sheetTab !== "tasks";
     const sub = d.douban;
+    const rows = buildFilmRows();
 
     let bodyHtml = "";
-    if (isWl) {
-      if (d.demo_mode) {
-        bodyHtml = `
-          <div class="empty-row">
-            <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与夸克网盘全自动入库。</span>
-            <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
-          </div>
-        `;
-      } else if (!sub) {
-        bodyHtml = `
-          <div class="empty-row">
-            <span>尚未绑定豆瓣账号，绑定后在豆瓣点“想看”即可自动追更。</span>
-            <button type="button" class="primary btn-sm" data-action="open-settings-douban">绑定豆瓣账号</button>
-          </div>
-        `;
-      } else {
-        const baselineCount = wl.filter((w) => w.status === "baseline" || w.status === "needs_review").length;
-        const watchAllBtn =
-          baselineCount > 0
-            ? `<button type="button" class="text-link" data-action="watch-all-baseline">全部纳入追更 (${baselineCount})</button>`
-            : "";
-
-        bodyHtml = `
-          <div class="sheet-filter-bar">
-            <div class="sheet-filter-top">
-              <span class="help">${esc(doubanDisplayName(sub))} · ${formatRelativeTime(sub.last_poll)} · 共 ${wl.length} 部</span>
-              <div class="row-actions">
-                ${watchAllBtn}
-                <button type="button" class="text-link" data-action="sync-douban" data-sid="${esc(sub.id)}">立即同步</button>
-                <button type="button" class="text-link muted" data-action="open-settings-douban">设置</button>
-              </div>
-            </div>
-            <input
-              id="sheet-filter-input"
-              class="input sheet-search-input"
-              type="search"
-              value="${esc(state.sheetFilter)}"
-              placeholder="在 ${wl.length} 部想看片单中快速搜索片名或年份..."
-              autocomplete="off"
-              aria-label="过滤想看片单"
-            />
-          </div>
-          <div id="sheet-list-slot">${renderWatchlistRowsHtml(animateRows)}</div>
-        `;
-      }
+    if (d.demo_mode) {
+      bodyHtml = `
+        <div class="empty-row">
+          <span>当前为公开在线体验站（可直接搜片并复制 4K 磁力）。一行命令部署到你的电脑或飞牛 NAS 后，即可绑定豆瓣「想看」与夸克网盘全自动入库。</span>
+          <button type="button" class="primary btn-sm" data-action="open-settings-douban">两分钟部署到本机</button>
+        </div>
+      `;
+    } else if (!sub && !rows.length) {
+      bodyHtml = `
+        <div class="empty-row">
+          <span>尚未绑定豆瓣账号，绑定后在豆瓣点“想看”即可自动追更。</span>
+          <button type="button" class="primary btn-sm" data-action="open-settings-douban">绑定豆瓣账号</button>
+        </div>
+      `;
     } else {
-      const taskRows = tasks
-        .map((t) => {
-          let badge = `<span class="badge blue">排队中</span>`;
-          let extra = "";
-          let actions = "";
-          let subInfoHtml = `<span>${esc(t.folder || t.message || "")}</span>`;
-
-          if (t.status === "completed") {
-            badge = `<span class="badge ok">已入库夸克</span>`;
-            actions = `
-              <button type="button" class="text-link muted" data-action="focus-on-stage" data-key="task-${esc(t.id)}" data-clean="${esc(cleanMovieTitle(t.title).toLowerCase())}">舞台定位</button>
-              <button type="button" class="text-link muted" data-action="task-delete" data-tid="${esc(t.id)}">移除记录</button>
-            `;
-          } else if (t.status === "downloading") {
-            const pct = Math.max(0, Math.min(100, Math.round(t.progress || 0)));
-            badge = `<span class="badge blue num">转存中 ${pct}%</span>`;
-            extra = `<progress class="task-progress" max="100" value="${pct}"></progress>`;
-          } else if (t.status === "submitted" || t.status === "downloaded" || t.status === "submitting") {
-            badge = `<span class="badge blue">正在入库</span>`;
-            subInfoHtml = `<span>${esc(t.message || t.folder || "")}</span>`;
-          } else if (t.status === "failed") {
-            badge = `<span class="badge danger">失败</span>`;
-            // 优先醒目展示真实夸克错误原因，不再被 t.folder 短路吞掉
-            subInfoHtml = `<span class="task-err-text">${esc(t.message || "提交失败，请检查夸克登录态或空间余量")}</span>`;
-            actions = `
-              <button type="button" class="ghost btn-sm" data-action="task-retry" data-tid="${esc(t.id)}">重试</button>
-              <button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>
-            `;
-          } else if (t.status === "needs_review") {
-            badge = `<span class="badge warn">待核对</span>`;
-            subInfoHtml = `<span class="task-warn-text">${esc(t.message || "提交超时待核对")}</span>`;
-            actions = `
-              <button type="button" class="ghost btn-sm" data-action="task-retry-confirm" data-tid="${esc(t.id)}">确认重试</button>
-              <button type="button" class="text-link danger" data-action="task-delete" data-tid="${esc(t.id)}">移除</button>
-            `;
-          } else if (t.status === "queued") {
-            actions = `<button type="button" class="text-link muted" data-action="task-cancel" data-tid="${esc(t.id)}">取消</button>`;
-          }
-          return `
-            <li class="row-item">
-              <div class="row-main">
-                <div class="row-title">${esc(cleanMovieTitle(t.title))}</div>
-                <div class="row-sub">${badge}${extra}${subInfoHtml}</div>
-              </div>
-              <div class="row-actions">${actions}</div>
-            </li>
-          `;
-        })
-        .join("");
-
-      bodyHtml = taskRows
-        ? `<ul class="row-list ${animateRows ? "stagger-in" : ""}">${taskRows}</ul>`
-        : `<div class="empty-row">暂无夸克入库记录，搜到影片点“存夸克”后会出现在这里。</div>`;
+      bodyHtml = `
+        <div class="sheet-filter-bar">
+          <div class="sheet-filter-top">${renderWatchlistFilterTopInnerHtml(d)}</div>
+          <div id="sheet-status-chips">${renderFilmStatusChipsHtml()}</div>
+          <input
+            id="sheet-filter-input"
+            class="input sheet-search-input"
+            type="search"
+            value="${esc(state.sheetFilter)}"
+            placeholder="在 ${rows.length} 部影片中搜索片名或年份..."
+            autocomplete="off"
+            aria-label="过滤片单"
+          />
+        </div>
+        <div id="sheet-list-slot">${renderFilmRowsHtml(animateRows)}</div>
+      `;
     }
 
     const headerTitle = isQuarkMode ? "我的片单与入库" : "我的想看片单";
-    const tabsHtml = isQuarkMode
-      ? `
-        <div class="segmented compact" role="tablist">
-          <button type="button" class="${isWl ? "active" : ""}" data-action="sheet-tab" data-tab="watchlist">豆瓣想看 (${wl.length})</button>
-          <button type="button" class="${!isWl ? "active" : ""}" data-action="sheet-tab" data-tab="tasks">夸克入库 (${tasks.length})</button>
-        </div>
-      `
-      : `<span class="drawer-sub num">${sub ? `共 ${wl.length} 部` : ""}</span>`;
+    const subCount = `<span class="drawer-sub num">${sub ? `共 ${rows.length} 部` : ""}</span>`;
 
     return `
       <div class="drawer-head">
         <div class="drawer-head-left">
           <h2 class="drawer-title" id="drawer-title">${headerTitle}</h2>
-          ${tabsHtml}
+          ${subCount}
         </div>
         <button type="button" class="icon-close" data-action="close-drawer" aria-label="关闭">×</button>
       </div>
@@ -2900,6 +3002,7 @@
   function openSheetDrawer(tab = "watchlist") {
     state.returnToSheet = null;
     state.sheetTab = state.data?.mode === "quark" ? tab : "watchlist";
+    state.sheetStatus = "all";
     openDrawerWithMode("sheet", renderSheetDrawerHtml(true), { historyDepth: 1 });
   }
 
@@ -4048,8 +4151,8 @@ volumes:
         if (state.query) await runSearch(state.query);
       } else if (action === "open-sheet") {
         openSheetDrawer(btn.dataset.tab || "watchlist");
-      } else if (action === "sheet-tab") {
-        state.sheetTab = btn.dataset.tab || "watchlist";
+      } else if (action === "sheet-status") {
+        state.sheetStatus = btn.dataset.status || "all";
         drawerContent.innerHTML = renderSheetDrawerHtml(true);
       } else if (action === "focus-on-stage") {
         const key = btn.dataset.key || "";
@@ -4530,6 +4633,7 @@ volumes:
           state.returnToSheet = {
             tab: state.sheetTab,
             filter: state.sheetFilter,
+            status: state.sheetStatus,
             scrollTop: curBody ? curBody.scrollTop : 0,
           };
         }
@@ -4664,14 +4768,16 @@ volumes:
       state.isFilterComposing = false;
       state.sheetFilter = e.target.value || "";
       const slot = $("#sheet-list-slot", drawerContent);
-      if (slot) slot.innerHTML = renderWatchlistRowsHtml(false);
+      if (slot) slot.innerHTML = renderFilmRowsHtml(false);
       if (state.pendingSheetRefresh) {
         state.pendingSheetRefresh = false;
         const topBar = $(".sheet-filter-top", drawerContent);
         if (topBar && state.data?.douban) {
           topBar.innerHTML = renderWatchlistFilterTopInnerHtml(state.data);
         }
-        e.target.placeholder = `在 ${(state.data?.watchlist || []).length} 部想看片单中快速搜索片名或年份...`;
+        const chipBar = $("#sheet-status-chips", drawerContent);
+        if (chipBar) chipBar.innerHTML = renderFilmStatusChipsHtml();
+        e.target.placeholder = `在 ${buildFilmRows().length} 部影片中搜索片名或年份...`;
       }
     }
   });
@@ -4682,7 +4788,7 @@ volumes:
       state.sheetFilter = e.target.value || "";
       const slot = $("#sheet-list-slot", drawerContent);
       if (slot) {
-        slot.innerHTML = renderWatchlistRowsHtml(false);
+        slot.innerHTML = renderFilmRowsHtml(false);
       }
     }
   });
