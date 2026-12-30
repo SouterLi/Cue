@@ -1,0 +1,38 @@
+# 使用本仓库 GitHub Actions 自动构建的公开镜像，不需要再拷贝源码到极空间。
+# 更新流程：push 到 quark-edition -> Actions 构建 -> 极空间 Compose 拉取镜像并重新部署。
+services:
+  cue:
+    image: ghcr.io/souterli/cue-quark:latest
+    container_name: cue-quark
+    restart: unless-stopped
+    ports:
+      - "8766:8766"
+    environment:
+      - TZ=Asia/Shanghai
+      - CUE_PANSOU_URL=http://pansou:8888
+    volumes:
+      - cue-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  pansou:
+    image: ghcr.io/fish2018/pansou:latest
+    container_name: pansou
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    ports:
+      - "8888:8888"
+
+volumes:
+  cue-data:

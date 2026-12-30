@@ -5,7 +5,7 @@
 
 > 本仓库是基于 [Mukicheung/Cue](https://github.com/Mukicheung/Cue) 的本地改造版。
 > 本分支已移除 **115 / CD2** 网盘链路，只保留 **夸克自动转存** 与 **纯复制磁力** 两种模式。
-> 项目未发布预构建镜像；请按下面「部署到极空间」的说明使用上游镜像 + 源码挂载，或自行构建镜像。
+> 本 fork 已通过 GitHub Actions 构建公开镜像 `ghcr.io/souterli/cue-quark:latest`，可直接用 [`docker-compose.ghcr.yml`](./docker-compose.ghcr.yml) 部署，不需要拷贝源码。
 
 ---
 
@@ -44,7 +44,17 @@ Cue ── 夸克 App 扫码登录，提交分享转存
 
 ## 部署到极空间
 
-### 方案 A：不构建镜像（推荐，直接用上游镜像 + 挂载源码）
+### 方案 0：直接使用已发布镜像（推荐）
+
+本 fork 的公开镜像：
+
+```text
+ghcr.io/souterli/cue-quark:latest
+```
+
+在极空间「Docker → Compose → 新增项目」粘贴 [`docker-compose.ghcr.yml`](./docker-compose.ghcr.yml) 即可。它不挂载源码，后续更新只需要 push 到 `quark-edition`、等 GitHub Actions 构建完成，再在极空间 Compose 项目里拉取镜像/重新部署。
+
+### 方案 A：不构建镜像（上游镜像 + 挂载源码，适合改代码调试）
 
 1. 把本仓库上传到极空间（例如放到「个人空间 → Cue」）。
 2. 找到 `Cue/cinebridge` 目录在宿主机上的真实路径：在极空间「Docker → Compose → 新增项目」的路径/存储区域点「浏览目录」，选中 `Cue/cinebridge` 后点「查询路径」复制。若 Compose 页面没有该按钮，可先到「Docker → 容器 → 新增」的存储路径区域点「浏览目录」→ 选中目录 →「查询路径」复制，然后取消创建。不同 ZOS 版本路径不同，常见格式是 `/share/...` 或 `/你的存储池名称/...`。
@@ -127,6 +137,7 @@ ghcr.io/<你的 GitHub 用户名>/cue-quark:latest
 
 ## 后续更新
 
+- **方案 0（现成镜像）**：push 到 `quark-edition` → GitHub Actions 构建 → 极空间 Compose 项目拉取镜像并重新部署；不需要拷贝源码。
 - **方案 A（源码挂载）**：修改本地代码后，必须把新的 `cinebridge` 目录覆盖到极空间对应目录，然后重启 `cue-quark` 容器；Python 进程不会自动热加载已改代码。
 - **方案 B（本地镜像）**：重新构建并导入镜像，或直接使用方案 C 的自动构建。
 - **方案 C（自动镜像）**：push 代码，等 GitHub Actions 完成，极空间拉取新镜像并重启即可，不需要再拷贝源码。
