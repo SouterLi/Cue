@@ -376,6 +376,8 @@ class Engine:
             else None
         )
         clean_nick = nickname or (snapshot.get("nickname", "") if isinstance(snapshot, dict) else "")
+        removed_count = 0
+        pending_removal_count = 0
         with self.store.write_db() as db:
             row_now = db.execute("SELECT data FROM subscriptions WHERE id=?", (sid,)).fetchone()
             if not row_now:
@@ -435,6 +437,38 @@ class Engine:
                         "AND (best_magnet IS NULL OR best_magnet='')",
                         (sid, item["subject_id"]),
                     )
+            if finalize_init and latest_sub.get("initialized") and not baseline:
+                present_ids = {str(item.get("subject_id")) for item in items}
+                raw_pending = latest_sub.get("pending_removals")
+                pending = raw_pending if isinstance(raw_pending, dict) else {}
+                truncated = bool(snapshot and snapshot.get("truncated"))
+                for row in db.execute(
+                    "SELECT id, subject_id FROM watchlist WHERE subscription_id=?", (sid,)
+                ).fetchall():
+                    row_id, subject_id = row[0], str(row[1])
+                    if subject_id in present_ids:
+                        pending.pop(subject_id, None)
+                        continue
+                    if truncated:
+                        continue
+                    misses = int(pending.get(subject_id) or 0) + 1
+                    if misses >= 2:
+                        db.execute(
+                            "DELETE FROM watchlist WHERE id=? AND subscription_id=?", (row_id, sid)
+                        )
+                        pending.pop(subject_id, None)
+                        removed_count += 1
+                    else:
+                        pending[subject_id] = misses
+                live_ids = {
+                    str(row[0])
+                    for row in db.execute(
+                        "SELECT subject_id FROM watchlist WHERE subscription_id=?", (sid,)
+                    ).fetchall()
+                }
+                pending = {key: value for key, value in pending.items() if key in live_ids}
+                pending_removal_count = len(pending)
+                latest_sub["pending_removals"] = pending
             if finalize_init:
                 latest_sub.update(
                     initialized=True,
@@ -449,6 +483,16 @@ class Engine:
                             else ""
                         )
                         + ("；历史基线已保留" if baseline else "")
+                        + (
+                            f"，已移除 {removed_count} 部连续两次未出现的影片"
+                            if removed_count
+                            else ""
+                        )
+                        + (
+                            f"，另有 {pending_removal_count} 部本次未出现，下次同步确认后移除"
+                            if pending_removal_count
+                            else ""
+                        )
                     ),
                 )
             else:

@@ -98,6 +98,54 @@ def test_subscription_baseline_and_new_item_dedup(tmp_path):
     assert len(s.tasks()) == 1
 
 
+def test_watchlist_removes_item_after_two_missing_syncs(tmp_path):
+    s, e, _ = setup(tmp_path, Remote())
+    sub = s.save_subscription(
+        {"name": "Mine", "user_id": "example", "statuses": ["wish"], "auto_download": False}
+    )
+    e.ingest(
+        sub["id"],
+        [{"subject_id": "1", "title": "One"}, {"subject_id": "2", "title": "Two"}],
+    )
+    assert {item["subject_id"] for item in s.watchlist()} == {"1", "2"}
+
+    e.ingest(sub["id"], [{"subject_id": "1", "title": "One"}])
+    assert {item["subject_id"] for item in s.watchlist()} == {"1", "2"}
+    assert "下次同步确认后移除" in s.subscription(sub["id"])["message"]
+
+    e.ingest(sub["id"], [{"subject_id": "1", "title": "One"}])
+    assert {item["subject_id"] for item in s.watchlist()} == {"1"}
+    assert "已移除 1 部" in s.subscription(sub["id"])["message"]
+
+
+def test_watchlist_pending_removal_clears_when_item_returns(tmp_path):
+    s, e, _ = setup(tmp_path, Remote())
+    sub = s.save_subscription(
+        {"name": "Mine", "user_id": "example", "statuses": ["wish"], "auto_download": False}
+    )
+    two_items = [{"subject_id": "1", "title": "One"}, {"subject_id": "2", "title": "Two"}]
+    e.ingest(sub["id"], two_items)
+    e.ingest(sub["id"], [{"subject_id": "1", "title": "One"}])
+    e.ingest(sub["id"], two_items)
+    assert {item["subject_id"] for item in s.watchlist()} == {"1", "2"}
+    assert s.subscription(sub["id"]).get("pending_removals") in (None, {})
+
+
+def test_watchlist_keeps_items_when_sync_is_truncated(tmp_path):
+    s, e, _ = setup(tmp_path, Remote())
+    sub = s.save_subscription(
+        {"name": "Mine", "user_id": "example", "statuses": ["wish"], "auto_download": False}
+    )
+    e.ingest(
+        sub["id"],
+        [{"subject_id": "1", "title": "One"}, {"subject_id": "2", "title": "Two"}],
+    )
+    truncated = {"visible": 1, "declared": 2, "visibility_gap": True, "truncated": True}
+    e.ingest(sub["id"], [{"subject_id": "1", "title": "One"}], snapshot=truncated)
+    e.ingest(sub["id"], [{"subject_id": "1", "title": "One"}], snapshot=truncated)
+    assert {item["subject_id"] for item in s.watchlist()} == {"1", "2"}
+
+
 def test_visible_baseline_never_auto_downloads_old_items_that_reappear(tmp_path):
     s, e, t = setup(tmp_path, Remote())
     sub = s.save_subscription({"name": "Mine", "auto_download": True})
