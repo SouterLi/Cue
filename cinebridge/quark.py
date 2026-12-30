@@ -95,10 +95,14 @@ def _api_error(obj: dict) -> str:
 
 
 def _is_success(obj: dict) -> bool:
-    code = obj.get("code")
-    status = obj.get("status")
+    if obj.get("success") is True:
+        return True
     if obj.get("success") is False:
         return False
+    code = obj.get("code")
+    if str(code or "").upper() == "OK":
+        return True
+    status = obj.get("status")
     return code in (0, "0", None) and status in (200, "200", None)
 
 
@@ -158,6 +162,7 @@ def qr_start() -> dict:
         "token": token,
         "login_url": login_url,
         "expires_at": int(time.time()) + 120,
+        "expires_in": 120,
     }
 
 
@@ -225,12 +230,23 @@ def qr_poll(token: str) -> dict:
     except httpx.HTTPError:
         return {"state": "waiting", "message": "等待手机扫码确认"}
     members = (obj.get("data") or {}).get("members") or {}
-    service_ticket = str(members.get("service_ticket") or (obj.get("data") or {}).get("service_ticket") or "")
+    data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+    service_ticket = str(
+        members.get("service_ticket") or data.get("service_ticket") or obj.get("service_ticket") or ""
+    )
     if not service_ticket:
+        try:
+            status = int(obj.get("status") or obj.get("code") or 0)
+        except (TypeError, ValueError):
+            status = 0
+        if status == 50004001:
+            return {"state": "waiting", "message": "等待手机扫码确认"}
+        if status in (50004002, 50004003, 50004004, 50001):
+            return {"state": "expired", "message": "二维码已过期或确认失败，请刷新重试"}
         message = _api_error(obj)
-        if "过期" in message or "expire" in message.lower():
+        if "过期" in message or "expire" in message.lower() or "not found" in message.lower():
             return {"state": "expired", "message": "二维码已过期，请刷新重试"}
-        return {"state": "waiting", "message": message or "打开夸克 App 扫一扫"}
+        return {"state": "waiting", "message": "等待手机扫码确认"}
     try:
         cookie, account, uid = _complete_cookie(service_ticket)
     except QuarkAuthError as exc:
@@ -367,13 +383,19 @@ class QuarkDirect:
             obj = _json_or_error(resp, "读取夸克账号状态")
         except httpx.HTTPError:
             raise ValueError("夸克网盘连接失败，请检查网络后重试") from None
-        if not _is_success(obj) and _is_auth_error(obj):
-            raise QuarkAuthError("夸克登录已失效，请重新扫码绑定")
+        if not _is_success(obj):
+            if _is_auth_error(obj):
+                raise QuarkAuthError("夸克登录已失效，请重新扫码绑定")
+            raise ValueError("读取夸克账号失败：Cookie 可能无效或已过期")
         data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+        account = str(data.get("nickname") or self.config.get("account") or "我的夸克")
+        uid = str(data.get("user_id") or data.get("uid") or "")
+        if not data.get("nickname") and not uid:
+            raise QuarkAuthError("夸克 Cookie 无效或已过期，请重新登录")
         return {
             "ok": True,
-            "account": str(data.get("nickname") or self.config.get("account") or "我的夸克"),
-            "uid": str(data.get("user_id") or data.get("uid") or ""),
+            "account": account,
+            "uid": uid,
             "space_remain": "",
         }
 

@@ -17,7 +17,7 @@ services:
       - PYTHONPATH=/app
       - CUE_PANSOU_URL=http://pansou:8888
     volumes:
-      - "/极空间/Cue/cinebridge:/app/cinebridge:ro"
+      - "/tmp/zfsv3/sata11/17510431118/data/Cue/cinebridge:/app/cinebridge:ro"
       - cue-data:/data
     security_opt:
       - no-new-privileges:true

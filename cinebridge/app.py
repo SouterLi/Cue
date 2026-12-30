@@ -171,6 +171,11 @@ class QrPollBody(Model):
     root: str = "/Cue影音"
 
 
+class QuarkCookieBody(Model):
+    cookie: str = Field(min_length=20, max_length=20000)
+    root: str = "/Cue影音"
+
+
 class DriveFolderBody(Model):
     root: str = Field(min_length=1, max_length=300)
     create: bool = False
@@ -1008,6 +1013,54 @@ def create_app(
             engine.reset_ready_targets()
             engine.trigger_search_async()
         return {"state": "confirmed", "account": res["account"], "connection": conn}
+
+    @app.post("/api/quark/cookie")
+    def api_quark_cookie(body: QuarkCookieBody):
+        _guard_demo()
+        cookie = re.sub(r"(?i)^cookie\s*:\s*", "", (body.cookie or "").strip())
+        cookie = re.sub(r"\s+", " ", cookie).strip()
+        if not cookie or "=" not in cookie:
+            raise ValueError("请粘贴完整的夸克 Cookie（形如 __pus=...; __puus=...）")
+        root = normalize_cloud_path(body.root, default="/Cue影音")
+        adapter = QuarkDirect({"cookie": cookie, "root": root})
+        try:
+            info = adapter.user_info()
+        except Exception as exc:
+            if is_safe_user_error(exc):
+                raise ValueError(str(exc)) from None
+            raise ValueError("夸克 Cookie 校验失败，请确认复制的是完整的 Cookie") from None
+        finally:
+            adapter.close()
+        with engine.lock:
+            existing = [c for c in store.connections() if c["kind"] == "quark"]
+            cid = existing[0]["id"] if existing else "quark-direct"
+            conn = store.save_connection(
+                {
+                    "id": cid,
+                    "name": f"夸克 · {info['account']}",
+                    "kind": "quark",
+                    "config": {
+                        "cookie": cookie,
+                        "account": info["account"],
+                        "uid": info.get("uid", ""),
+                        "root": root,
+                    },
+                    "enabled": True,
+                }
+            )
+            store.set_setting("mode", "quark")
+            store.set_setting("setup_done", "1")
+            subs = store.subscriptions()
+            has_sub = bool(subs)
+            for old_sub in subs:
+                sub = dict(old_sub)
+                sub["auto_download"] = True
+                sub["downloader_id"] = cid
+                store.save_subscription(sub)
+        if has_sub:
+            engine.reset_ready_targets()
+            engine.trigger_search_async()
+        return {"state": "confirmed", "account": info["account"], "connection": conn}
 
     @app.get("/api/quark/folders")
     def api_quark_folders(path: str = "/"):

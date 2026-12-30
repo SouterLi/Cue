@@ -2939,6 +2939,7 @@
       state.qr = {
         ...tok,
         image_url: imageUrl,
+        localExpiresAt: Date.now() + Number(tok.expires_in || 120) * 1000,
         loading: false,
         done: false,
         expired: false,
@@ -2960,6 +2961,13 @@
     }
     if (sessionId !== state.qrSessionId || !isQrScopeMounted(state.qrScope)) return;
     if (!state.qr || state.qr.done || state.qr.expired || state.qr.error) return;
+    if (state.qr.localExpiresAt && Date.now() > state.qr.localExpiresAt) {
+      stopQrPoll();
+      state.qr.expired = true;
+      state.qr.statusText = "二维码已过期，请点击刷新";
+      refreshQrSlot();
+      return;
+    }
     state.qrTimer = setTimeout(() => pollQrOnce(sessionId), 1800);
   }
 
@@ -3061,7 +3069,7 @@
         </div>
         <div class="qr-info">
           <div class="qr-status">${esc(q.statusText)}</div>
-          <div class="qr-hint">打开手机夸克App扫一扫，确认登录后会自动保存登录态。</div>
+          <div class="qr-hint">请用夸克App内的「扫一扫」扫描（不要用手机自带相机），扫描后在手机上点确认登录。</div>
           <div class="btn-row">
             <button type="button" class="ghost btn-sm" data-action="qr-retry">刷新二维码</button>
             <button type="button" class="text-link muted" data-action="qr-cancel">收起</button>
@@ -3194,6 +3202,14 @@
             <button type="button" class="primary" data-action="qr-start" data-scope="setup">扫码绑定夸克</button>
           </div>
           <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
+          <details class="qr-cookie-fallback">
+            <summary>扫码没反应？手动粘贴夸克 Cookie</summary>
+            <p class="help">在浏览器登录 pan.quark.cn，按 F12 → Network，复制任意请求的 Cookie 整串。</p>
+            <textarea id="setup-quark-cookie" class="input" rows="3" placeholder="__pus=...; __puus=..." spellcheck="false" autocomplete="off"></textarea>
+            <div class="btn-row">
+              <button type="button" class="ghost btn-sm" data-action="save-quark-cookie" data-scope="setup">用 Cookie 绑定</button>
+            </div>
+          </details>
         `
       : `
           <div class="step-desc">不需要网盘也不需要 NAS。搜片和豆瓣追更都会自动整理好高清磁力链，点一下直接复制或唤起本机下载器。</div>
@@ -3487,6 +3503,14 @@ volumes:
               <button type="button" class="primary btn-sm" data-action="qr-start" data-scope="settings">扫码绑定夸克</button>
             </div>
             <div id="qr-slot">${state.qrScope === "settings" ? renderQrBlockHtml() : ""}</div>
+            <details class="qr-cookie-fallback">
+              <summary>扫码没反应？手动粘贴夸克 Cookie</summary>
+              <p class="help">在浏览器登录 pan.quark.cn，按 F12 → Network，复制任意请求的 Cookie 整串。</p>
+              <textarea id="settings-quark-cookie" class="input" rows="3" placeholder="__pus=...; __puus=..." spellcheck="false" autocomplete="off"></textarea>
+              <div class="btn-row">
+                <button type="button" class="ghost btn-sm" data-action="save-quark-cookie" data-scope="settings">用 Cookie 绑定</button>
+              </div>
+            </details>
           </div>
         `
       : `
@@ -4128,6 +4152,42 @@ volumes:
         stopQrPoll();
         state.qr = null;
         refreshQrSlot();
+      } else if (action === "save-quark-cookie") {
+        const scope = btn.dataset.scope || (state.view === "setup" ? "setup" : "settings");
+        const input = scope === "setup" ? $("#setup-quark-cookie") : $("#settings-quark-cookie");
+        const cookie = (input?.value || "").trim();
+        if (!cookie) {
+          showToast("请先粘贴夸克 Cookie");
+          return;
+        }
+        const rootInput = $("#qr-root-input") || $("#settings-root-input") || $("#setup-root-input");
+        const root = (rootInput && rootInput.value.trim()) || state.data?.drive?.config?.root || "/Cue影音";
+        const origText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "校验中…";
+        try {
+          const res = await api("/api/quark/cookie", { method: "POST", body: { cookie, root } });
+          stopQrPoll();
+          state.qr = null;
+          await loadState({ silent: true });
+          state.settingsMode = state.data?.mode || "quark";
+          refreshLiveSurfaces();
+          showToast(`已绑定夸克（${res.account}）`);
+          if (scope === "settings") {
+            if (dialogEl.open && !state.dialogClosing) {
+              renderSettingsDialog({ preserveDrafts: true });
+            }
+          } else if (state.view === "setup") {
+            renderSetupView({ animate: false, preserveDrafts: true });
+          }
+        } catch (err) {
+          showToast(sanitizeUserErrorMessage(err, "Cookie 绑定失败"));
+        } finally {
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = origText;
+          }
+        }
       } else if (action === "unbind-quark") {
         btn.disabled = true;
         try {

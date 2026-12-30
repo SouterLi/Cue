@@ -148,6 +148,34 @@ def test_cue_quark_qr_flow_and_redaction(tmp_path, monkeypatch):
     assert diag.json()["app"] == "Cue"
 
 
+def test_cookie_binding_quark(tmp_path, monkeypatch):
+    app = create_app(tmp_path, worker=False)
+    monkeypatch.setattr(app.state.engine, "sync", lambda sid: None)
+
+    class DummyQuark:
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        def user_info(self):
+            return {"ok": True, "account": "Cookie 影迷", "uid": "456", "space_remain": ""}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app_mod, "QuarkDirect", DummyQuark)
+    client = TestClient(app)
+    response = client.post(
+        "/api/quark/cookie",
+        json={"cookie": "__puus=secretpuus; __pus=secretpus", "root": "/Cue影音"},
+    )
+    assert response.status_code == 200
+    assert response.json()["state"] == "confirmed"
+    st = client.get("/api/cue/state").json()
+    assert st["mode"] == "quark"
+    assert st["has_quark"] is True
+    assert "secretpuus" not in json.dumps(st)
+
+
 def test_engine_magnet_mode_caches_best_magnet(tmp_path):
     store = Store(tmp_path)
     store.set_setting("mode", "magnet")

@@ -111,6 +111,31 @@ def test_quark_direct_submit_share_and_poll_status():
     assert body["stoken"] == "stoken1"
 
 
+def test_quark_qr_poll_statuses(monkeypatch):
+    state = {"status": 50004001}
+
+    class FakeHttp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, **kwargs):
+            return httpx.Response(
+                200,
+                request=httpx.Request("GET", url),
+                json={"status": state["status"], "message": "Query result is empty"},
+            )
+
+    monkeypatch.setattr(quark, "_http_client", lambda *args, **kwargs: FakeHttp())
+    waiting = quark.qr_poll("qrtoken12345678")
+    assert waiting["state"] == "waiting"
+    state["status"] = 50004002
+    expired = quark.qr_poll("qrtoken12345678")
+    assert expired["state"] == "expired"
+
+
 def test_quark_qr_start_and_poll(monkeypatch):
     class FakeHttp:
         def __enter__(self):

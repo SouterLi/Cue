@@ -1357,6 +1357,24 @@ dialog::backdrop {
   flex-wrap: wrap;
 }
 
+.qr-cookie-fallback {
+  margin-top: 14px;
+}
+
+.qr-cookie-fallback summary {
+  cursor: pointer;
+  font-size: 13px;
+  opacity: 0.78;
+}
+
+.qr-cookie-fallback textarea {
+  width: 100%;
+  margin-top: 8px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 .qr-frame {
   position: relative;
   overflow: hidden;
